@@ -112,17 +112,38 @@ function renderCustLedgerTable(data) {
   renderCustLedgerPagination(data.length, clPage, (p) => { clPage = p; renderCustLedgerTable(data); });
 }
 
+// Built from real DOM nodes with real listeners.
+//
+// The previous version wrote the handler into an inline onclick= by
+// running Function.toString() over the callback. That silently loses
+// everything the callback closed over, because the reconstructed
+// function is parsed fresh in global scope -- so clicking page 2 threw
+// "data is not defined" and the table never changed. A listener holds an
+// actual reference to the function, which is why this works and string
+// reconstruction cannot. Same fix as js/pages/invoice-list.js.
 function renderCustLedgerPagination(total, current, onChange) {
   const container = document.getElementById('clPagination');
   if (!container) return;
   const pages = Math.ceil(total / CL_PAGE_SIZE);
-  if (pages <= 1) { container.innerHTML = ''; return; }
-  let html = `<button class="page-btn" onclick="(${onChange.toString()})(${current-1})" ${current===1?'disabled':''}>&#8249;</button>`;
+  container.replaceChildren();                 // drops old nodes and their listeners
+  if (pages <= 1) return;
+
+  const button = (label, targetPage, { disabled = false, active = false } = {}) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'page-btn' + (active ? ' active' : '');
+    b.textContent = label;
+    b.disabled = disabled;
+    if (active) b.setAttribute('aria-current', 'page');
+    b.addEventListener('click', () => onChange(targetPage));
+    return b;
+  };
+
+  container.appendChild(button('‹', current - 1, { disabled: current === 1 }));
   for (let i = 1; i <= pages; i++) {
-    html += `<button class="page-btn ${i===current?'active':''}" onclick="(${onChange.toString()})(${i})">${i}</button>`;
+    container.appendChild(button(String(i), i, { active: i === current }));
   }
-  html += `<button class="page-btn" onclick="(${onChange.toString()})(${current+1})" ${current===pages?'disabled':''}>&#8250;</button>`;
-  container.innerHTML = html;
+  container.appendChild(button('›', current + 1, { disabled: current === pages }));
 }
 
 function escBinHtml(v) { return (v || '').toString().replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;'); }
