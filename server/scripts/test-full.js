@@ -67,7 +67,7 @@ const autotable = findLib('JSPDF_AUTOTABLE_PATH', 'jspdf-autotable', 'jspdf.plug
 if (!jspdf || !autotable) {
   const missing = [!jspdf && 'jsPDF', !autotable && 'the autoTable plugin'].filter(Boolean).join(' and ');
   problems.push(
-    missing + ' could not be found, so 6 PDF render tests would be skipped.\n' +
+    missing + ' could not be found, so 7 PDF render test files would be skipped.\n' +
     '    Any one of these works - the first is usually easiest:\n' +
     '      1. cd server && npm install --no-save jspdf jspdf-autotable\n' +
     '      2. put jspdf.umd.min.js and jspdf.plugin.autotable.min.js in\n' +

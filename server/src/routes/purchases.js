@@ -19,6 +19,7 @@ const pool = require('../config/pool');
 const { requireAuth } = require('../middleware/auth');
 const { asyncRoute } = require('../middleware/errorHandler');
 const { TABLES } = require('./generic');
+const { validateTransportCharge, validateTransportGstRate, transportGstAmount } = require('../utils/validation');
 const { applyStockDelta } = require('./invoices');
 // Reversing a receipt is the purchase order's own rule, so it lives with
 // the rest of them rather than being restated here. receiptStatus and
@@ -365,6 +366,53 @@ router.post('/:kind/save-with-items', asyncRoute(async (req, res) => {
     const e = new Error('Add at least one product with a quantity and rate.'); e.status = 400; e.expose = true; throw e;
   }
   if (editId) badId(editId);
+
+  // Freight the vendor billed: checked here, and its tax DERIVED here.
+  //
+  // The charge and the RATE are what the browser gets to decide - the rate
+  // because the vendor chose it and this record copies their bill, unlike a
+  // tax invoice where the rate follows the principal supply and the server
+  // works it out (see routes/invoices.js). The AMOUNT is never taken from
+  // the payload: it is recomputed from the charge and rate that just
+  // passed validation, so a client sending a charge of 1000 at 18% with a
+  // tax of 5000 - or with no tax at all - stores 180 either way. That is
+  // what stops the freight tax being counted twice or not at all.
+  //
+  // Absent from the payload means the caller is not touching freight, which
+  // is not the same as clearing it, so nothing is written and an existing
+  // charge survives the save. Purchase Returns and Purchase Orders never
+  // send these keys, so this block is inert for them.
+  if (Object.prototype.hasOwnProperty.call(header, 'transport_charge')) {
+    const charge = validateTransportCharge(header.transport_charge);
+    if (!charge.valid) {
+      const e = new Error(charge.error); e.status = 400; e.expose = true; throw e;
+    }
+    const rate = validateTransportGstRate(header.transport_gst_rate);
+    if (!rate.valid) {
+      const e = new Error(rate.error); e.status = 400; e.expose = true; throw e;
+    }
+    if (charge.value !== null && charge.value > 0 && rate.value === null) {
+      const e = new Error('Choose the GST rate the vendor charged on transport.');
+      e.status = 400; e.expose = true; e.code = 'transport_rate_missing'; throw e;
+    }
+    header.transport_charge = charge.value;
+    // No charge means no rate and no tax: a rate left behind on a cleared
+    // charge would claim credit against nothing.
+    header.transport_gst_rate = charge.value === null ? null : rate.value;
+    // The supply type goes in because this figure sits beside the
+    // cgst/sgst/igst columns on the same row and has to be the same tax
+    // they carry - see transportGstAmount(). An intra-state charge is
+    // taxed as two halves, so its tax is the sum of them.
+    header.transport_gst_amount = charge.value === null
+      ? null : transportGstAmount(charge.value, rate.value, header.supply_type);
+  } else {
+    // Neither is writable on its own: the tax exists only as a function of
+    // the charge and the rate, so a payload naming either without the
+    // charge is refused rather than quietly storing a figure nothing
+    // derived.
+    delete header.transport_gst_rate;
+    delete header.transport_gst_amount;
+  }
 
   const headerCols = TABLES[headerTable].columns.filter(c => c !== 'id' && c !== 'user_id' && header && Object.prototype.hasOwnProperty.call(header, c));
   const itemCols = TABLES[itemsTable].columns.filter(c => !['id','user_id',itemFk,'sort_order','created_at','updated_at'].includes(c));

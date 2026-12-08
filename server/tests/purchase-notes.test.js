@@ -202,15 +202,20 @@ test('P12 the Sales note and the Purchase Return are untouched', () => {
   const { execSync } = require('child_process');
   const changed = execSync('git status --porcelain -- client/js/pages/cdnotes.js '
     + 'client/js/pages/cdnote-pdf.js server/src/routes/cdn-notes.js '
-    + 'server/src/routes/purchases.js client/js/pages/purchase-returns.js '
+    + 'client/js/pages/purchase-returns.js '
     + 'client/js/gst/gstr3b.js',
   { cwd: ROOT, encoding: 'utf8' }).trim();
   assert.strictEqual(changed, '', 'these modules must be unchanged by purchase-note work');
-  // The shared purchase grid is still edited for its own sake (New Purchase's
-  // Unit select), so it is held to what this guard is about - it carries no
+  // Two files are still edited for their own sake - the shared purchase grid
+  // (New Purchase's Unit select, then its transport charge) and the purchase
+  // save route (the same transport charge, validated server-side). Both are
+  // held to what this guard is actually about - that they carry no
   // purchase-note code - rather than to having no uncommitted change at all.
-  const grid = fs.readFileSync(path.join(ROOT, 'client', 'js', 'pages', 'purchase-items.js'), 'utf8');
-  assert.ok(!/purchase[_-]?note/i.test(grid), 'the purchase grid must not carry purchase-note code');
+  for (const rel of [['client', 'js', 'pages', 'purchase-items.js'],
+    ['server', 'src', 'routes', 'purchases.js']]) {
+    const src = fs.readFileSync(path.join(ROOT, ...rel), 'utf8');
+    assert.ok(!/purchase[_-]?note/i.test(src), rel.join('/') + ' must not carry purchase-note code');
+  }
 });
 
 // ═══════════════════════════════════════════════════════════════════════

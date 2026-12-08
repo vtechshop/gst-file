@@ -22,7 +22,7 @@ async function initPurchaseEntry() {
   populatePurchStateOptions();
   populateGstCategorySelect('purchGstCategory');   // same list as Invoice Entry
   await loadPurchVendorsList(user.id);
-  await initPurchaseItems(user.id, 'purchase', { unitSelect: true });
+  await initPurchaseItems(user.id, 'purchase', { unitSelect: true, transport: true });
   setPurchValue('purchDate', toISO(new Date()));
 
   const params = new URLSearchParams(window.location.search);
@@ -411,6 +411,11 @@ async function loadPurchaseForEdit(id) {
   setPurchValue('purchDate', rec.purchase_date || '');
   setPurchValue('purchSupply', rec.supply_type || 'intrastate');
   setPurchPaymentSectionMode(false, rec.payment_status, rec);
+  // Freight as this purchase recorded it. A purchase saved before the
+  // column existed has none: the box opens empty, the rate select opens on
+  // "Select GST Rate" rather than inventing a slab the vendor never
+  // charged, and every total stays exactly what was stored.
+  restorePurchTransport(rec);
 
   // Read at the top of this function — see the note there.
   const activeItems = items.slice().sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));

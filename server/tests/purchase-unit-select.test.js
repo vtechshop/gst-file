@@ -49,12 +49,12 @@ const optionsOf = html => [...html.matchAll(/<option value="([^"]*)"(?: title="(
   .map(m => [m[1], m[4], !!m[3], m[2] || null]);
 
 test('PU1 New Purchase opts in; Purchase Order entry and Purchase Returns do not', () => {
-  assert.match(rd('client', 'js', 'pages', 'purchase-entry.js'), /await initPurchaseItems\(user\.id, 'purchase', \{ unitSelect: true \}\);/);
+  assert.match(rd('client', 'js', 'pages', 'purchase-entry.js'), /await initPurchaseItems\(user\.id, 'purchase', \{ unitSelect: true, transport: true \}\);/);
   assert.match(rd('client', 'js', 'pages', 'purchase-order-entry.js'), /await initPurchaseItems\(poUser\.id, 'purchase'\);/);
   assert.match(rd('client', 'js', 'pages', 'purchase-returns.js'), /await initPurchaseItems\(user\.id, 'return'\);/);
   assert.match(GRID, /purchUnitSelect = !!\(options && options\.unitSelect\);/);
   const html = rd('purchases.html');
-  for (const key of ['client/js/pages/purchase-items.js?v=32', 'client/js/pages/purchase-entry.js?v=33', 'client/css/style.css?v=39']) {
+  for (const key of ['client/js/pages/purchase-items.js?v=34', 'client/js/pages/purchase-entry.js?v=34', 'client/css/style.css?v=39']) {
     assert.ok(html.includes(key), 'purchases.html loads ' + key);
   }
 });

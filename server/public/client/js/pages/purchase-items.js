@@ -16,15 +16,22 @@ let purchUserId = null;
 let purchRowSeq = 0;
 let purchQuickAddTargetRowId = null;
 let purchUnitSelect = false;  // see initPurchaseItems()
+let purchTransportOn = false; // see initPurchaseItems()
 
 // ── Init ──────────────────────────────────────────
 // options.unitSelect: render Unit as a <select> of the GST unit list rather
 // than a free-text box. New Purchase asks for it; Purchase Order entry and
 // Purchase Returns share this grid and keep the text field they have.
+//
+// options.transport: show the freight charge the vendor billed, and the GST
+// rate they billed it at. New Purchase asks for it. Purchase Order entry
+// does NOT - an order is a request, not a bill - and Purchase Returns does
+// not either, so neither can show a field it has nowhere to store.
 async function initPurchaseItems(userId, kind, options) {
   purchUserId = userId;
   purchKind = kind;
   purchUnitSelect = !!(options && options.unitSelect);
+  purchTransportOn = !!(options && options.transport);
   // loadProductsList() returns null when the read failed. Keeping the
   // previous list (rather than replacing it with an empty one) is what
   // stops the Quick Add prompt from offering to create products that
@@ -34,6 +41,127 @@ async function initPurchaseItems(userId, kind, options) {
   ensurePurchQuickAddProductModal();
   populatePurchProductDatalist();
   if (!purchItems.length) addPurchItemRow();
+}
+
+// ── Transport charge ───────────────────────
+// Freight the VENDOR billed on this purchase, at the rate their document
+// states. New Purchase only - see options.transport in initPurchaseItems().
+//
+// There is NO default rate, deliberately. A rate pre-picked for the person
+// is a number they did not read on the vendor's bill, and it decides the
+// input tax credit claimed - so the box opens on "Select GST Rate" and a
+// charge cannot be saved until someone has actually chosen. 0% is a real
+// choice and is offered like any other: freight is not always taxed.
+const PURCH_TRANSPORT_RATE_PLACEHOLDER = 'Select GST Rate';
+
+function purchTransportEnabled() { return purchTransportOn; }
+
+// `selected` null/undefined/'' leaves the placeholder chosen.
+function purchTransportRateOptionsHtml(selected) {
+  const chosen = (selected === null || selected === undefined || selected === '');
+  const sel = Number(selected);
+  return `<option value=""${chosen ? ' selected' : ''}>${PURCH_TRANSPORT_RATE_PLACEHOLDER}</option>`
+    + GST_RATE_SLABS.map(r =>
+      `<option value="${r}"${!chosen && r === sel ? ' selected' : ''}>${r}%</option>`).join('');
+}
+
+// Blank is not zero. Blank means no freight was billed and stores NULL; a
+// typed 0 means freight was billed and was free, and stores 0. Every
+// purchase raised before this field existed means the first one.
+function purchTransportCharge() {
+  if (!purchTransportEnabled()) return null;
+  const el = document.getElementById('purchItemsTransportCharge');
+  if (!el) return null;
+  const raw = String(el.value == null ? '' : el.value).trim();
+  if (raw === '') return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return null;
+  return round2(n);
+}
+
+function purchTransportRate() {
+  if (!purchTransportEnabled()) return null;
+  const el = document.getElementById('purchItemsTransportRate');
+  if (!el) return null;
+  // '' is the placeholder - "no rate chosen", not 0. Number('') is 0, and
+  // treating that as a real zero-rated charge is exactly the mistake this
+  // field exists to prevent: it would silently claim no credit on freight
+  // the vendor did tax. Both this file and the server refuse a charge
+  // that has no rate.
+  const raw = String(el.value == null ? '' : el.value).trim();
+  if (raw === '') return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
+// The tax on it, split by THIS purchase's supply type - the same
+// intrastate/interstate decision every product line makes, read from the
+// same place (#purchSupply, set by detectPurchSupplyType() from the
+// vendor's GSTIN and state). calcGST is the app's one GST engine, so
+// freight cannot drift from the rest of the purchase and there is no
+// second splitter here.
+function purchTransportTax(charge, rate) {
+  const c = charge === undefined ? purchTransportCharge() : charge;
+  const r = rate === undefined ? purchTransportRate() : rate;
+  if (c === null || r === null) {
+    return { charge: c, rate: c === null ? null : r, gstAmount: 0, igst: 0, cgst: 0, sgst: 0 };
+  }
+  const split = calcGST(c, r, getPurchSupplyType());
+  // The freight's tax is the SUM of its own split, not calcGST's gstAmount.
+  // The two differ by a paisa when the combined tax has a half-paisa in it:
+  // 55.40 at 12% is 3.32 of CGST and 3.32 of SGST, so the tax charged is
+  // 6.64, while rounding 6.648 in one step says 6.65. Only the split
+  // reaches the cgst/sgst/igst totals, so quoting 6.65 as "Transport GST"
+  // would show - and store - a figure a paisa out of step with the tax
+  // actually added. routes/purchases.js derives the stored column the same
+  // way, so the screen, the row and the printed sheet all agree.
+  const gstAmount = round2(split.igst + split.cgst + split.sgst);
+  return { charge: c, rate: r, ...split, gstAmount };
+}
+
+// Typing in the box, or changing the rate, recomputes the purchase -
+// exactly as editing a line does.
+function onPurchTransportInput() {
+  computePurchRollups();
+}
+
+// Reopening a saved purchase. NULL restores as an empty box, which is what
+// it meant, and the rate falls back to the default - so a purchase saved
+// before this field existed opens with no freight, contributes 0 to every
+// total, and re-saves byte for byte as it was.
+function restorePurchTransport(rec) {
+  const el = document.getElementById('purchItemsTransportCharge');
+  if (!el) return;
+  const stored = rec && rec.transport_charge;
+  // The RAW number, never formatNum(). This is an <input type="number">,
+  // and en-IN grouping makes 1000 into "1,000.00" - which such an input
+  // refuses, leaving the box empty. The charge would then look like it was
+  // never billed, and re-saving would clear it.
+  el.value = (stored === null || stored === undefined || stored === '')
+    ? '' : String(Number(stored));
+  const rateEl = document.getElementById('purchItemsTransportRate');
+  if (rateEl) {
+    const storedRate = rec && rec.transport_gst_rate;
+    const none = (storedRate === null || storedRate === undefined || storedRate === '');
+    const rate = none ? null : Number(storedRate);
+    // A purchase saved before this field existed has no rate, and none is
+    // invented for it: the placeholder stays chosen. A rate the slab list no
+    // longer carries is kept rather than snapped to a neighbour - it is what
+    // the vendor charged, and silently changing it would change the credit.
+    rateEl.innerHTML = (none || GST_RATE_SLABS.includes(rate))
+      ? purchTransportRateOptionsHtml(none ? null : rate)
+      : purchTransportRateOptionsHtml(null).replace(' selected', '')
+        + `<option value="${rate}" selected>${rate}%</option>`;
+  }
+  computePurchRollups();
+}
+
+// A blank form: no freight, and nothing chosen for its rate.
+function resetPurchTransport() {
+  const el = document.getElementById('purchItemsTransportCharge');
+  if (el) el.value = '';
+  const rateEl = document.getElementById('purchItemsTransportRate');
+  if (rateEl) rateEl.innerHTML = purchTransportRateOptionsHtml(null);
 }
 
 function getPurchSupplyType() {
@@ -81,6 +209,32 @@ function renderPurchItemsSectionShell(containerId) {
         </div>
         <span class="value"><input type="text" id="purchItemsGstAmt" class="form-control calc-input-sm" readonly aria-label="GST Amount"></span>
       </div>
+      ${purchTransportOn ? `
+      <!-- Freight is a purchase-level charge, not a product. It lives in the
+           totals box, below the product table, so it can never be mistaken
+           for a line with a quantity, an HSN or a rate - and it never
+           reaches purchase_items or the stock ledger. -->
+      <div class="calc-row calc-row-transport">
+        <span class="label">Transport Charge</span>
+        <span class="value"><input type="number" id="purchItemsTransportCharge" class="form-control calc-input-sm"
+               min="0" step="0.01" placeholder="0.00" aria-label="Transport Charge"
+               oninput="onPurchTransportInput()"></span>
+      </div>
+      <div class="calc-row">
+        <span class="label">Transport GST</span>
+        <div class="calc-tax-row">
+          <!-- The rate the VENDOR charged, copied from their bill. Chosen,
+               not derived: on a tax invoice this business sets the rate, so
+               it follows the principal supply - here the vendor already
+               decided, and the credit claimed must match their document. -->
+          <select id="purchItemsTransportRate" class="form-control calc-input-sm"
+                  aria-label="Transport GST Rate" onchange="onPurchTransportInput()">
+            ${purchTransportRateOptionsHtml(null)}
+          </select>
+        </div>
+        <span class="value"><b id="purchItemsTransportGst">0.00</b></span>
+      </div>
+      ` : ''}
       <div class="calc-row">
         <span class="label">Round Off</span>
         <span class="value"><input type="text" id="purchItemsRoundOff" class="form-control calc-input-sm" readonly aria-label="Round Off"></span>
@@ -129,6 +283,7 @@ function removePurchItemRow(rowId) {
 
 function resetPurchaseItems() {
   purchItems = [purchBlankRow()];
+  resetPurchTransport();
   renderPurchItemsTable();
   computePurchRollups();
 }
@@ -608,10 +763,24 @@ function recalcAllPurchRows() {
 
 function computePurchRollups() {
   const rows = purchItems.filter(r => r.product_name && r.taxable_value > 0);
-  const taxable = round2(rows.reduce((s, r) => s + r.taxable_value, 0));
-  const igst    = round2(rows.reduce((s, r) => s + r.igst, 0));
-  const cgst    = round2(rows.reduce((s, r) => s + r.cgst, 0));
-  const sgst    = round2(rows.reduce((s, r) => s + r.sgst, 0));
+  const productTaxable = round2(rows.reduce((s, r) => s + r.taxable_value, 0));
+  const productIgst    = round2(rows.reduce((s, r) => s + r.igst, 0));
+  const productCgst    = round2(rows.reduce((s, r) => s + r.cgst, 0));
+  const productSgst    = round2(rows.reduce((s, r) => s + r.sgst, 0));
+
+  // Freight joins the purchase ONCE, here: its charge is added to the
+  // taxable base and its GST to the tax, and neither is added anywhere
+  // else. The product figures above are computed before this and are not
+  // touched by it - no line's Qty, Rate, Discount, GST% or Taxable Value
+  // changes because the vendor billed for delivery. With no freight every
+  // figure below is bit for bit the one this function has always produced.
+  const transport = purchTransportTax();
+  const transportGst = transport.gstAmount;
+
+  const taxable = round2(productTaxable + (transport.charge || 0));
+  const igst    = round2(productIgst + transport.igst);
+  const cgst    = round2(productCgst + transport.cgst);
+  const sgst    = round2(productSgst + transport.sgst);
   const gstAmt  = round2(igst + cgst + sgst);
   const rawTotal = taxable + gstAmt;
   const grandTotal = Math.round(rawTotal);
@@ -627,6 +796,7 @@ function computePurchRollups() {
   setTxt('purchItemsIGST', formatNum(igst));
   setTxt('purchItemsCGST', formatNum(cgst));
   setTxt('purchItemsSGST', formatNum(sgst));
+  setTxt('purchItemsTransportGst', formatNum(transportGst));
   const wordsEl = document.getElementById('purchItemsAmountWords');
   if (wordsEl) wordsEl.textContent = numberToWordsINR(grandTotal);
 
@@ -638,12 +808,45 @@ function computePurchRollups() {
   // recursing back into this one.
   if (typeof renderPurchPaymentPreview === 'function') renderPurchPaymentPreview(grandTotal);
 
-  return { taxable_amount: taxable, gst_percentage: gstPercentage, gst_amount: gstAmt, igst, cgst, sgst, total_amount: grandTotal, round_off: roundOff };
+  const header = { taxable_amount: taxable, gst_percentage: gstPercentage, gst_amount: gstAmt, igst, cgst, sgst, total_amount: grandTotal, round_off: roundOff };
+  // Only the form that offers the field sends it. Purchase Order entry and
+  // Purchase Returns share this grid and must not name columns their own
+  // tables do not have - and an absent key means "not touching freight",
+  // which the server reads as leave-it-alone rather than clear-it.
+  //
+  // transport_gst_amount travels with the charge so the caller has the
+  // whole picture, but the SERVER re-derives it from the charge and rate
+  // before storing - see routes/purchases.js. All three are null, never 0,
+  // when nothing was billed.
+  if (purchTransportEnabled()) {
+    header.transport_charge = transport.charge;
+    header.transport_gst_rate = transport.charge === null ? null : transport.rate;
+    header.transport_gst_amount = transport.charge === null ? null : round2(transportGst);
+  }
+  return header;
 }
 
 function validatePurchaseItems() {
   const rows = purchItems.filter(r => r.product_name && r.quantity > 0 && r.rate >= 0);
   if (!rows.length) { showToast('Add at least one product with a quantity and rate.', 'error'); return false; }
+
+  // Freight that was actually billed has to say what it was taxed at. The
+  // rate decides the input tax credit claimed, so it is the person's to
+  // choose and never guessed: an unchosen rate stops the save here rather
+  // than storing freight with no rate behind it. The server refuses the
+  // same combination, so this is the friendly half of one rule, not the
+  // only half.
+  //
+  // A charge of 0 needs no rate - nothing was taxed - and neither does a
+  // blank charge, which is every purchase saved before this field existed.
+  if (purchTransportEnabled()) {
+    const charge = purchTransportCharge();
+    if (charge !== null && charge > 0 && purchTransportRate() === null) {
+      showToast('Choose the GST rate the vendor charged on transport.', 'error');
+      document.getElementById('purchItemsTransportRate')?.focus();
+      return false;
+    }
+  }
   return true;
 }
 

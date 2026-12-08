@@ -864,6 +864,22 @@ CREATE TABLE IF NOT EXISTS purchases (
   igst DECIMAL(15,2) DEFAULT 0,
   cgst DECIMAL(15,2) DEFAULT 0,
   sgst DECIMAL(15,2) DEFAULT 0,
+  -- Transport charge, from migration_purchase_transport_charge.sql. An optional
+  -- freight charge the VENDOR billed, at the rate the vendor's own document
+  -- states -- which is why the rate is stored here and derived on a tax
+  -- invoice: there this business sets the rate, here the vendor already did.
+  -- NULL means no freight was billed; 0 means it was billed and was free.
+  -- The CGST/SGST/IGST split lives in the igst/cgst/sgst columns above,
+  -- decided by supply_type exactly as every line's split is.
+  transport_charge NUMERIC(14,2),
+  transport_gst_rate NUMERIC(5,2),
+  transport_gst_amount NUMERIC(14,2),
+  CONSTRAINT purchases_transport_charge_nonneg
+    CHECK (transport_charge IS NULL OR transport_charge >= 0),
+  CONSTRAINT purchases_transport_gst_rate_range
+    CHECK (transport_gst_rate IS NULL OR (transport_gst_rate >= 0 AND transport_gst_rate <= 100)),
+  CONSTRAINT purchases_transport_gst_nonneg
+    CHECK (transport_gst_amount IS NULL OR transport_gst_amount >= 0),
   payment_status TEXT NOT NULL DEFAULT 'unpaid' CHECK (payment_status IN ('unpaid','partial','paid')),
   amount_paid DECIMAL(15,2) NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ DEFAULT NOW(),

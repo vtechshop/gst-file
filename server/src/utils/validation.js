@@ -418,12 +418,60 @@ function validateAdvanceAmount(raw, quotedTotal) {
 //
 // A zero charge is a real stored decision ("delivery, free of charge") and
 // carries zero tax whatever the rate — so it never needs a principal rate.
-function transportGstAmount(charge, rate) {
+// The GST rate a VENDOR charged on freight, as copied from their bill.
+//
+// Kept in step with GST_RATE_SLABS in client/js/utilities/utils.js - the
+// application has one list of legal rates and this is the server's copy of
+// it. A rate outside the list is refused rather than rounded to a
+// neighbour, because the figure claimed as input tax credit has to be the
+// one the vendor's document actually states.
+//
+// NULL/'' means "no rate chosen", which is only valid alongside no charge;
+// the caller decides whether that combination is allowed. Written the same
+// way as validateTransportCharge above: the TYPE is checked rather than
+// trusting coercion, since Number([]) is 0 and Number(true) is 1.
+const GST_RATE_SLABS = [0, 0.1, 0.25, 1, 1.5, 3, 5, 6, 12, 18, 28];
+
+function validateTransportGstRate(raw) {
+  if (raw === null || raw === undefined || raw === '') {
+    return { valid: true, value: null };
+  }
+  const isNumeric = typeof raw === 'number'
+    || (typeof raw === 'string' && raw.trim() !== '' && Number.isFinite(Number(raw)));
+  const n = isNumeric ? Number(raw) : NaN;
+
+  if (!Number.isFinite(n)) {
+    return { valid: false, error: 'Transport GST rate must be a number, or left blank for none.' };
+  }
+  if (!GST_RATE_SLABS.includes(n)) {
+    return { valid: false, error: `${n}% is not a GST rate slab (${GST_RATE_SLABS.join(', ')}).` };
+  }
+  return { valid: true, value: n };
+}
+
+// The tax on a transport charge.
+//
+// Every caller passes supplyType: a purchase, a tax invoice and a proforma
+// all store this figure in a column beside their own cgst/sgst/igst
+// columns, and the two have to be the same tax. An intra-state charge is
+// taxed at half the rate twice - CGST at 6% and SGST at 6%, exactly as
+// calcGST() taxes every product line - so its tax is the sum of those two
+// halves, which is not always round2() of the whole. 55.40 at 12% is 3.32
+// of CGST and 3.32 of SGST: 6.64, where rounding the combined 6.648 in one
+// step says 6.65 and leaves the column a paisa out of step with the tax
+// actually charged.
+//
+// It stays optional because a payload is not required to name a supply
+// type: without one there is nothing to halve by, so the single-step
+// rounding this function has always used is what it falls back to.
+function transportGstAmount(charge, rate, supplyType) {
   if (charge === null || charge === undefined) return null;
   const amount = Number(charge);
   if (!(amount > 0)) return 0;
   if (rate === null || rate === undefined) return null;
-  return round2(amount * Number(rate) / 100);
+  const raw = amount * Number(rate) / 100;
+  if (supplyType === 'intrastate') return round2(round2(raw / 2) * 2);
+  return round2(raw);
 }
 
 // The same half-paisa-safe rounding the frontend uses (client/js/utilities/
@@ -440,5 +488,6 @@ module.exports = {
   validateCustomerPayload, validateProductPayload, validateProfilePayload,
   validateDistrictPairs, makeDistrictValidator,
   validateTransportCharge,
+  validateTransportGstRate, GST_RATE_SLABS,
   validateAdvanceAmount, transportGstAmount, principalGstRate, round2
 };

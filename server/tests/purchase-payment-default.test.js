@@ -61,6 +61,9 @@ function page({ total = 0 } = {}) {
     loadUserProfile: async () => {}, populatePurchStateOptions() {},
     populateGstCategorySelect() {}, loadPurchVendorsList: async () => {},
     initPurchaseItems: async () => {}, resetPurchaseItems() {},
+    // Lives in purchase-items.js, which this sandbox deliberately does not
+    // load - these cases are about the Payment section, not the grid.
+    restorePurchTransport() {},
     loadPurchItemsIntoTable: (rows) => log.loadedItems.push(rows),
     detectPurchSupplyType() {}, updatePurchGstinValidationStatus() {},
     renderGstinStatusInto() {}, updatePurchVendorPrompt() {},
@@ -280,9 +283,9 @@ test('PP9 what Save records for each status is unchanged', () => {
 });
 
 test('PP10 the changed asset carries a new cache key', () => {
-  assert.ok(PAGE.includes('client/js/pages/purchase-entry.js?v=33'),
+  assert.ok(PAGE.includes('client/js/pages/purchase-entry.js?v=34'),
     'purchases.html must reference purchase-entry.js at v=33');
-  assert.ok(MIRROR.includes('client/js/pages/purchase-entry.js?v=33'),
+  assert.ok(MIRROR.includes('client/js/pages/purchase-entry.js?v=34'),
     'and so must the mirror it serves');
   // payments.js is untouched by this change, so its key does not move.
   assert.ok(PAGE.includes('client/js/pages/payments.js?v=29'));

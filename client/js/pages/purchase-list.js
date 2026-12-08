@@ -1,10 +1,11 @@
 // =============================================
 // Purchase List — read-only view over the `purchases` table (same
 // records entered via Purchase Entry), mirroring js/invoice-list.js's
-// list/filter/paginate/Edit/Delete/Record-Payment shape. No PDF/Print/
-// WhatsApp/Email share (never asked for on the Purchase side), but the
-// payment ledger IS shared with Invoice List's — see js/payments.js's
-// generalized recordPayment()/deletePayment().
+// list/filter/paginate/Edit/Delete/Record-Payment shape. PDF and Print
+// render the purchase sheet in js/pages/purchase-pdf.js; there is no
+// WhatsApp/Email share on the Purchase side (that stays a Sales-invoice
+// feature). The payment ledger IS shared with Invoice List's — see
+// js/payments.js's generalized recordPayment()/deletePayment().
 // =============================================
 
 let purchListAllData = [];
@@ -124,6 +125,8 @@ function renderPurchListTable(data) {
       <td>
         <div class="action-btns">
           <a class="btn btn-secondary btn-sm btn-icon" href="purchases.html?id=${r.id}" title="Edit"><i class="fas fa-edit"></i></a>
+          <button type="button" class="btn btn-danger btn-sm btn-icon" onclick="downloadPurchasePDF('${r.id}')" title="Download PDF"><i class="fas fa-file-pdf"></i></button>
+          <button type="button" class="btn btn-secondary btn-sm btn-icon" onclick="printPurchase('${r.id}')" title="Print"><i class="fas fa-print"></i></button>
           <button type="button" class="btn btn-danger btn-sm btn-icon" onclick="deletePurchaseFromList('${r.id}')" title="Delete"><i class="fas fa-trash"></i></button>
         </div>
       </td>
@@ -244,6 +247,40 @@ async function deletePurchaseFromList(id) {
   showToast('Purchase permanently deleted.', 'success');
   const user = await getCurrentUser();
   if (user) await loadPurchaseList(user.id);
+}
+
+// ── PDF and Print ──────────────────────────────────
+// Always rendered from what is STORED, never from the row this page is
+// holding in memory: the sheet and the database cannot disagree about a
+// purchase. Same reasoning as poCurrentRecord() in purchase-order-entry.js.
+// A failed read abandons the document rather than printing a purchase with
+// fewer lines than it has.
+async function purchListFullRecord(id) {
+  const rec = await readMaybeOne(
+    _supabase.from('purchases').select('*').eq('id', id).single(),
+    'Could not open the purchase'
+  );
+  if (rec === undefined) return null;
+  if (!rec) { showToast('That purchase no longer exists.', 'warning'); return null; }
+
+  const itemRead = await readAll([
+    _supabase.from('purchase_items').select('*').eq('purchase_id', id)
+  ], 'Could not open the purchase');
+  if (!itemRead) return null;
+
+  const items = (itemRead[0] || []).slice()
+    .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
+  return { purchase: rec, items };
+}
+
+async function downloadPurchasePDF(id) {
+  const rec = await purchListFullRecord(id);
+  if (rec) generatePurchasePDF(rec.purchase, rec.items, 'save');
+}
+
+async function printPurchase(id) {
+  const rec = await purchListFullRecord(id);
+  if (rec) generatePurchasePDF(rec.purchase, rec.items, 'print');
 }
 
 // Built from real DOM nodes with real listeners.

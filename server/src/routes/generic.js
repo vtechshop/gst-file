@@ -839,6 +839,11 @@ const TABLES = {
       'gst_category',
       'purchase_number','purchase_date','taxable_amount','gst_percentage','gst_amount',
       'total_amount','supply_type','igst','cgst','sgst','payment_status','amount_paid',
+      // Freight the vendor billed, and the rate they billed it at. The rate
+      // is stored rather than derived because the vendor chose it - see
+      // migration_purchase_transport_charge.sql. The CGST/SGST/IGST split is
+      // already in igst/cgst/sgst above and is not duplicated here.
+      'transport_charge','transport_gst_rate','transport_gst_amount',
       'created_at','updated_at'],
     validate: makeDistrictValidator([['state', 'district']])
   },
