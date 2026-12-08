@@ -244,7 +244,7 @@ test('U15 a saved quotation reopens on the units it was saved with', () => {
 
 test('U9 the changed asset carries a new cache key on every page that loads it', () => {
   for (const p of PAGES) {
-    assert.ok(rd(p).includes('client/js/pages/invoice-items.js?v=50'),
+    assert.ok(rd(p).includes('client/js/pages/invoice-items.js?v=51'),
       p + ' must reference invoice-items.js at v=50');
   }
   // and nothing unrelated moved with it

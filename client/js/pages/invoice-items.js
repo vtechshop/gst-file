@@ -240,7 +240,22 @@ function invoiceTransportTax(charge) {
   if (charge === null || rate === null) {
     return { gstAmount: 0, igst: 0, cgst: 0, sgst: 0, rate };
   }
-  return { ...calcGST(charge, rate, getInvoiceSupplyType()), rate };
+  const split = calcGST(charge, rate, getInvoiceSupplyType());
+  // The delivery's tax is the SUM of its own split, not calcGST's
+  // gstAmount. The two differ by a paisa when the combined tax has a
+  // half-paisa in it: an intra-state 55.40 at 12% is 3.32 of CGST and 3.32
+  // of SGST, so the tax charged is 6.64, while rounding 6.648 in one step
+  // says 6.65. Only the split reaches the IGST/CGST/SGST totals - here, in
+  // rollupFigures(), and in the proforma's own rollup - so quoting 6.65 as
+  // "Transport GST" showed, and stored, a figure a paisa out of step with
+  // the tax actually charged, which left the printed totals column failing
+  // to add up to the Grand Total. routes/invoices.js and routes/
+  // documents.js derive the stored column the same way.
+  //
+  // No total moves: every figure below this line already came from the
+  // split. This brings the quoted figure into line with them.
+  const gstAmount = round2(split.igst + split.cgst + split.sgst);
+  return { ...split, gstAmount, rate };
 }
 
 // Typing in the box recomputes the invoice, exactly as editing a line does.
