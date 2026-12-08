@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Party History - GST Management System</title>
+  <link rel="stylesheet" href="client/css/style.css?v=35">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
+  <!-- Chart.js from jsDelivr, the same URL dashboard.html already uses and
+       a host the app's own Content-Security-Policy allows (script-src in
+       server/src/app.js). Nothing on this page loads from cdn.sheetjs.com,
+       which is NOT on that list - that is the host whose silent block broke
+       the Expenses export. -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="shared/india-districts.js?v=29"></script>
+  <script src="client/js/api/apiClient.js?v=30"></script>
+  <script src="client/js/api/backup.js?v=29"></script>
+  <script src="client/js/core/config.js?v=33"></script>
+  <script src="client/js/api/product-sync.js?v=39"></script>
+  <script src="client/js/core/auth.js?v=30"></script>
+  <script src="shared/access-modules.js?v=2"></script>
+  <script src="client/js/core/access.js?v=3"></script>
+  <script src="client/js/utilities/utils.js?v=36"></script>
+  <script src="client/js/core/search.js?v=29"></script>
+  <script src="client/js/pages/profile.js?v=43"></script>
+  <!-- paymentStatusBadge()/paymentStatusLabel() live here, and the
+       history tables render a payment status badge per document. Every
+       other page that shows one loads this file too; without it the
+       table throws ReferenceError and renders nothing at all. -->
+  <script src="client/js/pages/payments.js?v=29"></script>
+  <script src="client/js/reports/party-history.js?v=2"></script>
+  <style>
+    /* Two classes this page needs and the shared stylesheet does not have.
+       Kept here rather than added to client/css/style.css, because that
+       file is referenced with its own ?v= cache key by 39 pages and
+       changing it would mean bumping every one of them for two rules that
+       only this page uses. */
+    .data-table tr.row-group-start > td { border-top: 2px solid var(--border); }
+    .data-table tr.row-subtle > td { background: var(--primary-xlight); }
+  </style>
+</head>
+<body>
+
+  <aside class="sidebar">
+    <a class="sidebar-brand" href="dashboard.html">
+      <div class="brand-icon"><i class="fas fa-file-invoice-dollar"></i></div>
+      <span>GST Invoice<br>Management</span>
+    </a>
+    <nav class="sidebar-menu">
+      <div class="menu-section">Main</div>
+      <a href="dashboard.html" class="menu-item"><i class="fas fa-tachometer-alt"></i> Dashboard</a>
+      <div class="menu-section">Invoices / Sales</div>
+      <a href="invoice.html" class="menu-item"><i class="fas fa-plus-circle"></i> New Invoice</a>
+      <a href="invoice-list.html" class="menu-item"><i class="fas fa-list-alt"></i> Invoice List</a>
+      <a href="proforma.html" class="menu-item"><i class="fas fa-file-contract"></i> New Proforma</a>
+      <a href="proforma-list.html" class="menu-item"><i class="fas fa-folder-open"></i> Proforma Invoices</a>
+      <a href="cdnotes.html" class="menu-item"><i class="fas fa-file-minus"></i> Credit / Debit Notes</a>
+      <a href="sales-returns.html" class="menu-item"><i class="fas fa-rotate-left"></i> Sales Returns</a>
+      <a href="bill-of-supply.html" class="menu-item"><i class="fas fa-file-invoice"></i> Bill of Supply</a>
+      <a href="revised-invoice.html" class="menu-item"><i class="fas fa-file-pen"></i> Revised Invoice</a>
+      <a href="advances.html" class="menu-item"><i class="fas fa-hand-holding-dollar"></i> Advances</a>
+      <a href="vouchers.html" class="menu-item"><i class="fas fa-receipt"></i> Vouchers</a>
+      <a href="challans.html" class="menu-item"><i class="fas fa-file-signature"></i> Delivery Challans</a>
+      <a href="amendments.html" class="menu-item"><i class="fas fa-pen-to-square"></i> Amendments</a>
+      <div class="menu-section">Warranty</div>
+      <a href="warranty-list.html" class="menu-item"><i class="fas fa-shield-halved"></i> Warranty List</a>
+      <div class="menu-section">Purchases</div>
+      <a href="vendors.html" class="menu-item"><i class="fas fa-truck"></i> Vendors</a>
+      <a href="vendor-ledger.html" class="menu-item"><i class="fas fa-book"></i> Vendor Ledger</a>
+      <a href="purchase-orders.html" class="menu-item"><i class="fas fa-file-signature"></i> Purchase Orders</a>
+      <a href="purchases.html" class="menu-item"><i class="fas fa-cart-plus"></i> New Purchase</a>
+      <a href="purchase-list.html" class="menu-item"><i class="fas fa-boxes"></i> Purchase List</a>
+      <a href="purchase-returns.html" class="menu-item"><i class="fas fa-undo"></i> Purchase Returns</a>
+      <a href="purchase-notes.html" class="menu-item"><i class="fas fa-file-invoice"></i> Purchase Credit / Debit Notes</a>
+      <div class="menu-section">Inventory</div>
+      <a href="stock.html" class="menu-item"><i class="fas fa-warehouse"></i> Stock Summary</a>
+      <a href="stock-ledger.html" class="menu-item"><i class="fas fa-clipboard-list"></i> Stock Ledger</a>
+      <a href="stock-locations.html" class="menu-item"><i class="fas fa-map-location-dot"></i> Locations</a>
+      <a href="stock-transfers.html" class="menu-item"><i class="fas fa-right-left"></i> Transfers</a>
+      <a href="stock-serials.html" class="menu-item"><i class="fas fa-barcode"></i> Serial Numbers</a>
+      <div class="menu-section">GST / Special</div>
+      <a href="eway-bills.html" class="menu-item"><i class="fas fa-truck-fast"></i> E-Way Bills</a>
+      <a href="challans.html#job-workers" class="menu-item"><i class="fas fa-industry"></i> Job Workers</a>
+      <div class="menu-section">HSN</div>
+      <a href="hsn.html#b2b" class="menu-item"><i class="fas fa-barcode"></i> B2B HSN</a>
+      <a href="hsn.html#b2c" class="menu-item"><i class="fas fa-tags"></i> B2C HSN</a>
+      <div class="menu-section">Masters</div>
+      <a href="customers.html" class="menu-item"><i class="fas fa-address-book"></i> Customers</a>
+      <a href="customer-ledger.html" class="menu-item"><i class="fas fa-book"></i> Customer Ledger</a>
+      <a href="products.html" class="menu-item"><i class="fas fa-box"></i> Products</a>
+      <div class="menu-section">Expenses</div>
+      <a href="expenses.html" class="menu-item active"><i class="fas fa-receipt"></i> Expenses</a>
+      <div class="menu-section">Reports</div>
+      <a href="reports.html" class="menu-item"><i class="fas fa-chart-bar"></i> Reports &amp; Export</a>
+      <a href="product-sales.html" class="menu-item"><i class="fas fa-ranking-star"></i> Product Sales</a>
+      <a href="gstr3b.html" class="menu-item"><i class="fas fa-calculator"></i> GSTR-3B Summary</a>
+      <a href="document-register.html" class="menu-item"><i class="fas fa-book-open"></i> Document Register</a>
+      <div class="menu-section">Settings</div>
+      <a href="#" class="menu-item" onclick="openProfileModal();return false;"><i class="fas fa-building"></i> Business Profile</a>
+    </nav>
+    <div class="sidebar-user">
+      <div class="user-avatar"><i class="fas fa-user"></i></div>
+      <div class="user-info" onclick="openSettingsModal()" title="Click to open settings">
+        <div class="user-name" id="navUserName">User</div>
+        <div class="user-role">GST Manager</div>
+      </div>
+      <button type="button" class="btn-logout btn-settings" onclick="openSettingsModal()" title="Settings"><i class="fas fa-cog"></i></button>
+      <button type="button" class="btn-logout" id="logoutBtn" title="Logout"><i class="fas fa-sign-out-alt"></i></button>
+    </div>
+  </aside>
+
+  <div class="main-content">
+    <div class="top-bar">
+      <button type="button" class="menu-toggle" id="menuToggle" aria-label="Toggle sidebar menu"><i class="fas fa-bars"></i></button>
+      <span class="page-title"><i class="fas fa-user-clock"></i>Party History</span>
+      <button type="button" class="btn btn-secondary btn-sm btn-icon ml-auto" onclick="openGlobalSearch()" title="Search everywhere (Ctrl+K)" aria-label="Global search"><i class="fas fa-search"></i></button>
+    </div>
+
+    <div class="content">
+
+      <!-- Tabs: the .tab-bar / .tab-btn / .tab-pane component the
+           stylesheet already carries, driven the same way hsn.html drives
+           it -- index-matched, so nothing here invents a new pattern. -->
+      <div class="tab-bar">
+        <button type="button" class="tab-btn active" id="phTabPurchase" onclick="phTabClick('purchase')"><i class="fas fa-truck-field"></i> Purchase History</button>
+        <button type="button" class="tab-btn" id="phTabSales" onclick="phTabClick('sales')"><i class="fas fa-file-invoice-dollar"></i> Sales History</button>
+        <button type="button" class="tab-btn" id="phTabTrend" onclick="phTabClick('trend')"><i class="fas fa-chart-line"></i> Trend</button>
+      </div>
+
+      <!-- ── Purchase tab ───────────────────────────────────────────── -->
+      <div class="tab-pane active">
+        <div class="card mb-20">
+          <div class="card-header">
+            <span class="card-title"><i class="fas fa-magnifying-glass"></i> Find a Vendor</span>
+          </div>
+          <div class="form-grid cols-3 mb-16">
+            <div class="form-group">
+              <label for="phPSearch">Vendor name, phone or GSTIN</label>
+              <input type="text" id="phPSearch" class="form-control" placeholder="Start typing a vendor name&hellip;">
+            </div>
+            <div class="form-group">
+              <label for="phPFrom">From date</label>
+              <input type="date" id="phPFrom" class="form-control">
+            </div>
+            <div class="form-group">
+              <label for="phPTo">To date</label>
+              <input type="date" id="phPTo" class="form-control">
+            </div>
+          </div>
+          <div class="btn-group mb-16">
+            <button type="button" class="btn btn-primary" onclick="phSearchVendors()"><i class="fas fa-search"></i> Search Vendors</button>
+            <button type="button" class="btn btn-secondary" onclick="document.getElementById('phPSearch').value='';document.getElementById('phPFrom').value='';document.getElementById('phPTo').value='';phSearchVendors()"><i class="fas fa-eraser"></i> Clear</button>
+          </div>
+          <div id="phPParties"><p class="text-muted-sm">Search for a vendor, or search with an empty box to list every vendor you have purchased from.</p></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title"><i class="fas fa-clipboard-list"></i> Purchases for <span id="phPWho">&mdash;</span></span>
+          </div>
+          <div class="stat-grid mb-20" id="phPCards"></div>
+          <div class="mb-20" id="phPLedger"></div>
+          <div class="table-wrapper">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>#</th><th>Purchase No</th><th>Date</th><th>Product</th>
+                  <th class="text-right">Qty</th><th class="text-right">Rate</th>
+                  <th class="text-right">GST %</th><th class="text-right">GST Amt</th>
+                  <th class="text-right">Line Total</th>
+                  <th class="text-right">Document Total</th><th class="text-right">Paid</th>
+                  <th>Status</th><th>Open</th>
+                </tr>
+              </thead>
+              <tbody id="phPBody">
+                <tr><td colspan="13" class="empty-state"><i class="fas fa-hand-pointer table-loading-icon"></i>Pick a vendor above to see every purchase, line by line.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="table-pagination-row"><div class="pagination" id="phPPager"></div></div>
+        </div>
+      </div>
+
+      <!-- ── Sales tab ──────────────────────────────────────────────── -->
+      <div class="tab-pane">
+        <div class="card mb-20">
+          <div class="card-header">
+            <span class="card-title"><i class="fas fa-magnifying-glass"></i> Find a Customer</span>
+          </div>
+          <!-- Name AND mobile, because neither invoice table has a
+               customer_id: the pair is what identifies a customer here. -->
+          <div class="form-grid cols-3 mb-16">
+            <div class="form-group">
+              <label for="phSSearch">Customer name or mobile number</label>
+              <input type="text" id="phSSearch" class="form-control" placeholder="Name or mobile number&hellip;">
+            </div>
+            <div class="form-group">
+              <label for="phSFrom">From date</label>
+              <input type="date" id="phSFrom" class="form-control">
+            </div>
+            <div class="form-group">
+              <label for="phSTo">To date</label>
+              <input type="date" id="phSTo" class="form-control">
+            </div>
+          </div>
+          <div class="btn-group mb-16">
+            <button type="button" class="btn btn-primary" onclick="phSearchCustomers()"><i class="fas fa-search"></i> Search Customers</button>
+            <button type="button" class="btn btn-secondary" onclick="document.getElementById('phSSearch').value='';document.getElementById('phSFrom').value='';document.getElementById('phSTo').value='';phSearchCustomers()"><i class="fas fa-eraser"></i> Clear</button>
+          </div>
+          <div id="phSParties"><p class="text-muted-sm">Search by name or mobile number, or search with an empty box to list every customer you have invoiced. Covers both B2B and B2C invoices.</p></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title"><i class="fas fa-clipboard-list"></i> Invoices for <span id="phSWho">&mdash;</span></span>
+          </div>
+          <div class="stat-grid mb-20" id="phSCards"></div>
+          <div class="mb-20" id="phSLedger"></div>
+          <div class="table-wrapper">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>#</th><th>Invoice No</th><th>Date</th><th>Product</th>
+                  <th class="text-right">Qty</th><th class="text-right">Rate</th>
+                  <th class="text-right">GST %</th><th class="text-right">GST Amt</th>
+                  <th class="text-right">Line Total</th>
+                  <th class="text-right">Document Total</th><th class="text-right">Received</th>
+                  <th>Status</th><th>Open</th>
+                </tr>
+              </thead>
+              <tbody id="phSBody">
+                <tr><td colspan="13" class="empty-state"><i class="fas fa-hand-pointer table-loading-icon"></i>Pick a customer above to see every invoice, line by line.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="table-pagination-row"><div class="pagination" id="phSPager"></div></div>
+        </div>
+      </div>
+
+      <!-- ── Trend tab ──────────────────────────────────────────────── -->
+      <div class="tab-pane">
+        <div class="card mb-20">
+          <div class="card-header">
+            <span class="card-title"><i class="fas fa-sliders"></i> Trend Settings</span>
+          </div>
+          <div class="form-grid cols-3 mb-16">
+            <div class="form-group">
+              <label for="phTMode">Analyse</label>
+              <select id="phTMode" class="form-control" onchange="phLoadTrend()">
+                <option value="vendor">Vendor-wise purchases</option>
+                <option value="customer">Customer-wise sales</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="phTGrain">Group by</label>
+              <select id="phTGrain" class="form-control" onchange="phLoadTrend()">
+                <option value="month">Month</option>
+                <option value="year">Year</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="phTTop">Show top</label>
+              <select id="phTTop" class="form-control" onchange="phLoadTrend()">
+                <option value="5">Top 5</option>
+                <option value="10" selected>Top 10</option>
+                <option value="25">Top 25</option>
+                <option value="50">Top 50</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-grid cols-3 mb-16">
+            <div class="form-group">
+              <label for="phTFrom">From date</label>
+              <input type="date" id="phTFrom" class="form-control">
+            </div>
+            <div class="form-group">
+              <label for="phTTo">To date</label>
+              <input type="date" id="phTTo" class="form-control">
+            </div>
+          </div>
+          <div class="btn-group">
+            <button type="button" class="btn btn-primary" onclick="phLoadTrend()"><i class="fas fa-rotate"></i> Apply</button>
+            <button type="button" class="btn btn-secondary" onclick="document.getElementById('phTFrom').value='';document.getElementById('phTTo').value='';phLoadTrend()"><i class="fas fa-eraser"></i> Clear Dates</button>
+          </div>
+        </div>
+
+        <div class="stat-grid mb-20" id="phTTotals"></div>
+
+        <div class="card mb-20">
+          <div class="card-header">
+            <span class="card-title"><i class="fas fa-chart-column"></i> Monthly / Yearly Trend</span>
+          </div>
+          <!-- Fixed height because Chart.js with maintainAspectRatio:false
+               grows to its container, and a container with no height of its
+               own grows to the chart: the pair loops and the canvas creeps
+               down the page on every redraw. -->
+          <div style="position:relative;height:340px">
+            <canvas id="phTChart"></canvas>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title"><i class="fas fa-trophy"></i> Highest by Value</span>
+          </div>
+          <div class="table-wrapper">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>#</th><th id="phTLeaderHead">Vendor</th>
+                  <th class="text-right">Documents</th>
+                  <th class="text-right">Total Billed</th>
+                  <th class="text-right">Paid / Received</th>
+                </tr>
+              </thead>
+              <tbody id="phTLeaders">
+                <tr><td colspan="5" class="table-loading-row"><i class="fas fa-spinner fa-spin table-loading-icon"></i>Loading&hellip;</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+<script>
+document.addEventListener('DOMContentLoaded', initPartyHistory);
+</script>
+
+<!-- Global Search Modal -->
+<div class="modal-overlay" id="globalSearchModal">
+  <div class="modal modal-lg">
+    <div class="modal-header">
+      <span class="modal-title"><i class="fas fa-search"></i> Search Everywhere</span>
+      <button type="button" class="modal-close" onclick="closeGlobalSearch()" aria-label="Close"><i class="fas fa-times"></i></button>
+    </div>
+    <div class="modal-body">
+      <input type="text" id="globalSearchInput" class="form-control mb-16" oninput="onGlobalSearchInput(this.value)" aria-label="Global search input">
+      <div id="globalSearchResults"><p class="text-muted-sm">Type at least 2 characters&hellip;</p></div>
+    </div>
+  </div>
+</div>
+
+</body>
+</html>

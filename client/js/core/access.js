@@ -156,6 +156,67 @@ function addAdminLinks() {
   }
 }
 
+// ── Pages added to every sidebar by script, not by hand ──────────────
+//
+// Requirement 10 of the Party History brief: do not edit 78 files to add
+// one link. The sidebar is copied into all 39 pages (and again into their
+// server/public mirrors), so a link written by hand is a link to keep in
+// step 78 times. This reuses exactly the mechanism addAdminLinks() above
+// already proved -- the same injection, the same className borrowing, the
+// same idempotence -- with one difference: these links are NOT admin-only.
+//
+// They do not need their own permission check either. Each page is
+// registered in shared/access-modules.js, so PAGE_MODULE maps it and
+// applySidebar() hides it for an employee without the module -- which is
+// why addModuleLinks() must run BEFORE applySidebar(), not after. Injected
+// afterwards, the link would be the one item in the sidebar that no
+// permission could ever hide.
+const MODULE_LINKS = [
+  {
+    href: 'party-history.html',
+    icon: 'fas fa-user-clock',
+    label: 'Party History',
+    // Read as a third ledger, beside the two it extends.
+    after: ['customer-ledger.html', 'vendor-ledger.html', 'reports.html']
+  }
+];
+
+function addModuleLinks() {
+  for (const spec of MODULE_LINKS) {
+    // A page that already carries the link in its own markup keeps it, and
+    // applyAccessControl running twice must not add it twice.
+    if (document.querySelector('a[href="' + spec.href + '"]')) continue;
+
+    // In preference order rather than one comma'd selector, which would
+    // return whichever matched first in DOCUMENT order instead of the one
+    // this link belongs beside.
+    let anchor = null;
+    for (const href of spec.after) {
+      anchor = document.querySelector('a[href="' + href + '"]');
+      if (anchor) break;
+    }
+    if (!anchor) continue;
+
+    const row = anchor.closest('li, .nav-item, .sidebar-item') || anchor;
+    if (!row.parentNode) continue;
+
+    const a = document.createElement('a');
+    a.href = spec.href;
+    a.className = (anchor.className || 'menu-item').replace(/\bactive\b/g, '').replace(/\s+/g, ' ').trim();
+    a.innerHTML = '<i class="' + spec.icon + '"></i> ' + spec.label;
+    if (currentPageName() === spec.href) a.classList.add('active');
+
+    let node = a;
+    if (row !== anchor) {
+      node = document.createElement(row.tagName);
+      node.className = row.className;
+      node.appendChild(a);
+    }
+    row.parentNode.insertBefore(node, row.nextSibling);
+  }
+}
+
+
 // ── A page this account may not open ─────────────────────────────────
 //
 // Replaces the content rather than redirecting: a redirect to the
@@ -248,6 +309,7 @@ async function applyAccessControl(user) {
   if (_access.must_change_password) { promptPasswordChange(); return false; }
 
   addAdminLinks();
+  addModuleLinks();
   applySidebar();
 
   // Show the Employee ID beside the name, so an employee can read their

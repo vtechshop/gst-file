@@ -410,6 +410,540 @@ router.get('/product-sales', asyncRoute(async (req, res) => {
   });
 }));
 
+// ── Party-wise transaction history ───────────────────────────────────
+//
+// Vendor and customer history with the product lines of every document,
+// the party's own totals, and the aggregates the Trend tab draws.
+// Read-only throughout: nothing in this section writes, and it introduced
+// no table of its own -- it reads purchases, purchase_items, the two
+// invoice tables, invoice_items and payments, which all already existed.
+//
+// FOUR RULES THIS SECTION OBEYS. Each one is a real defect if broken, and
+// each was found by reading the schema rather than guessed at:
+//
+//  1. A party's totals come from DISTINCT document HEADERS, never from
+//     summing line items. transport_charge and transport_gst_amount exist
+//     ONLY on the header -- purchase_items and invoice_items have no such
+//     columns -- and round_off is not persisted anywhere at all. So any
+//     document carrying delivery has SUM(lines) < total_amount, and a
+//     party total built by summing lines would under-report every party
+//     who was ever charged freight. The line rows are detail; the header
+//     is the money.
+//
+//  2. invoice_items is joined on invoice_id AND invoice_type. That link is
+//     polymorphic and has no foreign key, so joining on the id alone would
+//     let a b2b invoice pick up a b2c invoice's lines and double its rows.
+//
+//  3. Every date leaves here as the characters Postgres already holds, via
+//     to_char(). node-postgres turns a DATE into a JS Date at LOCAL
+//     midnight and res.json() then serialises it as UTC, so east of
+//     Greenwich 2026-08-01 leaves as "2026-07-31T18:30:00.000Z" -- a day
+//     earlier and, on the first of a month, in the previous month. A
+//     monthly trend built from that is wrong at every month boundary, which
+//     is the one place a trend is read most closely. Bucketing is done in
+//     SQL for the same reason: no Date object is ever constructed.
+//
+//  4. amount_paid is reported alongside the payments ledger's own sum, not
+//     instead of it. payments.js recomputes the header from the ledger
+//     inside one transaction, so the two agree by invariant -- but a
+//     feature whose whole job is to total up what a party owes should
+//     prove that rather than assume it, so every history response carries
+//     ledger_paid and paid_matches_ledger and the UI says so when they
+//     disagree.
+//
+// Sales has no customer foreign key: b2b_invoices and b2c_invoices store
+// customer_name and phone as text. A customer is therefore identified by
+// normalised name + phone, which is the best the data supports, and the
+// customers endpoint reports how many distinct phone numbers share a name
+// so the UI can warn instead of silently merging two parties into one.
+
+const PARTY_PAGE_DEFAULT = 25;
+const PARTY_PAGE_MAX = 200;
+const PARTY_TOP_DEFAULT = 10;
+const PARTY_TOP_MAX = 50;
+const TREND_MODES = new Set(['vendor', 'customer']);
+const TREND_GRAINS = new Set(['month', 'year']);
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Unlike the workbook routes, from/to are optional here: a party's history
+// opens on everything and the date range narrows it.
+function optionalDate(value, what) {
+  const v = String(value == null ? '' : value).trim();
+  return v === '' ? null : checkDate(v, what);
+}
+
+function partyRange(req) {
+  const from = optionalDate(req.query.from, 'from');
+  const to = optionalDate(req.query.to, 'to');
+  if (from && to && from > to) throw bad('from must not be after to.');
+  return { from, to };
+}
+
+function pageParams(query) {
+  const page = Math.max(1, parseInt(query.page, 10) || 1);
+  const sizeRaw = parseInt(query.size, 10) || PARTY_PAGE_DEFAULT;
+  return { page, size: Math.min(PARTY_PAGE_MAX, Math.max(1, sizeRaw)) };
+}
+
+// Appends the bound range parameters once and returns the clause. The
+// returned string is embedded in BOTH halves of a UNION where there is
+// one: Postgres is happy to see $2 twice, and pushing the same value
+// twice would bind it to two placeholders for no reason.
+function rangeClause(params, from, to, column) {
+  let sql = '';
+  if (from) { params.push(from); sql += ` AND ${column} >= $${params.length}`; }
+  if (to) { params.push(to); sql += ` AND ${column} <= $${params.length}`; }
+  return sql;
+}
+
+function likeParam(params, value) {
+  params.push('%' + value.toLowerCase() + '%');
+  return '$' + params.length;
+}
+
+// A purchase may predate the vendor master, and vendor_id is nullable and
+// ON DELETE SET NULL, so the id alone cannot group a vendor's whole
+// history -- every older or orphaned purchase would collapse into one
+// "null vendor" bucket. Falling back to the name the purchase was saved
+// with keeps those rows with the vendor they actually belong to.
+const VENDOR_KEY = `COALESCE(p.vendor_id::text, 'name:' || lower(btrim(p.vendor_name)))`;
+
+// GET /api/reports/party/vendors?search=&from=&to=
+// One row per vendor, totalled from purchase headers.
+router.get('/party/vendors', asyncRoute(async (req, res) => {
+  const { from, to } = partyRange(req);
+  const search = String(req.query.search || '').trim();
+
+  const params = [req.userId];
+  const range = rangeClause(params, from, to, 'p.purchase_date');
+  let searchSql = '';
+  if (search) {
+    const ph = likeParam(params, search);
+    searchSql = ` AND (lower(p.vendor_name) LIKE ${ph}`
+      + ` OR lower(COALESCE(p.phone, '')) LIKE ${ph}`
+      + ` OR lower(COALESCE(p.vendor_gstin, '')) LIKE ${ph})`;
+  }
+
+  const { rows } = await pool.query(`
+    SELECT ${VENDOR_KEY} AS party_key,
+           MIN(p.vendor_id::text) AS vendor_id,
+           MIN(btrim(p.vendor_name)) AS vendor_name,
+           MIN(COALESCE(p.phone, '')) AS phone,
+           MIN(COALESCE(p.vendor_gstin, '')) AS gstin,
+           COUNT(*)::int AS document_count,
+           COALESCE(SUM(p.total_amount), 0) AS total_billed,
+           COALESCE(SUM(p.amount_paid), 0) AS total_paid,
+           GREATEST(COALESCE(SUM(p.total_amount), 0) - COALESCE(SUM(p.amount_paid), 0), 0) AS outstanding,
+           to_char(MAX(p.purchase_date), 'YYYY-MM-DD') AS last_date
+      FROM purchases p
+     WHERE p.user_id = $1${range}${searchSql}
+     GROUP BY ${VENDOR_KEY}
+     ORDER BY COALESCE(SUM(p.total_amount), 0) DESC, MIN(btrim(p.vendor_name)) ASC
+     LIMIT ${PARTY_PAGE_MAX}`, params);
+
+  res.json({ parties: rows });
+}));
+
+// The vendor a history request is about. An id is matched as an id; a name
+// is matched as a name, which deliberately also picks up rows that carry
+// the same vendor_name but no vendor_id -- those are the same vendor to
+// anyone reading the page, and leaving them out would show a total smaller
+// than the vendor list already showed for that party.
+function vendorFilter(params, req) {
+  const vendorId = String(req.query.vendor_id || '').trim();
+  const vendorName = String(req.query.vendor_name || '').trim();
+  if (vendorId) {
+    if (!UUID_RE.test(vendorId)) throw bad('vendor_id must be a UUID.');
+    params.push(vendorId);
+    return ` AND p.vendor_id = $${params.length}::uuid`;
+  }
+  if (vendorName) {
+    params.push(vendorName.toLowerCase());
+    return ` AND lower(btrim(p.vendor_name)) = $${params.length}`;
+  }
+  throw bad('Give vendor_id or vendor_name.');
+}
+
+// GET /api/reports/party/purchases?vendor_id=|vendor_name=&from=&to=&page=&size=
+//
+// Returns three things, and the separation matters: `summary` is computed
+// over DISTINCT purchase headers for the WHOLE range (rule 1 -- so freight
+// is inside it and the page total does not change as you turn pages),
+// `rows` is one record per product line for the current page only, and
+// `ledger` is what the payments table independently says was paid.
+router.get('/party/purchases', asyncRoute(async (req, res) => {
+  const { from, to } = partyRange(req);
+  const { page, size } = pageParams(req.query);
+
+  const params = [req.userId];
+  const party = vendorFilter(params, req);
+  const range = rangeClause(params, from, to, 'p.purchase_date');
+  const where = `WHERE p.user_id = $1${party}${range}`;
+
+  // Headers only. No join to purchase_items anywhere in this query: a
+  // purchase with three lines must count once and contribute its own
+  // total_amount once.
+  const summarySql = `
+    SELECT COUNT(*)::int AS document_count,
+           COALESCE(SUM(p.total_amount), 0) AS total_billed,
+           COALESCE(SUM(p.amount_paid), 0) AS total_paid,
+           GREATEST(COALESCE(SUM(p.total_amount), 0) - COALESCE(SUM(p.amount_paid), 0), 0) AS outstanding,
+           COALESCE(SUM(p.taxable_amount), 0) AS total_taxable,
+           COALESCE(SUM(p.gst_amount), 0) AS total_gst,
+           COALESCE(SUM(COALESCE(p.transport_charge, 0)), 0) AS total_transport_charge,
+           COALESCE(SUM(COALESCE(p.transport_gst_amount, 0)), 0) AS total_transport_gst,
+           to_char(MIN(p.purchase_date), 'YYYY-MM-DD') AS first_date,
+           to_char(MAX(p.purchase_date), 'YYYY-MM-DD') AS last_date
+      FROM purchases p
+     ${where}`;
+
+  // Rule 4: the ledger's own figure, scoped to exactly the same purchases.
+  const ledgerSql = `
+    SELECT COALESCE(SUM(pay.amount), 0) AS ledger_paid,
+           COUNT(pay.id)::int AS payment_count
+      FROM payments pay
+     WHERE pay.user_id = $1
+       AND pay.invoice_type = 'purchase'
+       AND pay.invoice_id IN (SELECT p.id FROM purchases p ${where})`;
+
+  // LEFT JOIN, not JOIN: a purchase saved with no line items still has to
+  // appear in its vendor's history. An inner join would hide the document
+  // completely while its money stayed in the summary above, so the two
+  // would disagree for no visible reason.
+  const countSql = `
+    SELECT COUNT(*)::int AS line_count
+      FROM purchases p
+      LEFT JOIN purchase_items pi ON pi.purchase_id = p.id AND pi.user_id = $1
+     ${where}`;
+
+  const rowsParams = params.slice();
+  rowsParams.push(size, (page - 1) * size);
+  const rowsSql = `
+    SELECT p.id AS document_id,
+           p.purchase_number AS document_number,
+           to_char(p.purchase_date, 'YYYY-MM-DD') AS document_date,
+           p.vendor_name AS party_name,
+           p.total_amount AS document_total,
+           p.amount_paid AS document_paid,
+           p.payment_status,
+           COALESCE(p.transport_charge, 0) AS transport_charge,
+           COALESCE(p.transport_gst_amount, 0) AS transport_gst_amount,
+           pi.id AS line_id,
+           pi.product_name, pi.hsn_code, pi.unit,
+           pi.quantity, pi.rate, pi.gst_percentage,
+           pi.taxable_value, pi.gst_amount,
+           pi.total_amount AS line_total
+      FROM purchases p
+      LEFT JOIN purchase_items pi ON pi.purchase_id = p.id AND pi.user_id = $1
+     ${where}
+     ORDER BY p.purchase_date DESC, p.created_at DESC, p.purchase_number DESC,
+              pi.sort_order ASC NULLS LAST, pi.created_at ASC, pi.id ASC
+     LIMIT $${rowsParams.length - 1} OFFSET $${rowsParams.length}`;
+
+  const [summary, ledger, counted, listed] = await Promise.all([
+    pool.query(summarySql, params),
+    pool.query(ledgerSql, params),
+    pool.query(countSql, params),
+    pool.query(rowsSql, rowsParams)
+  ]);
+
+  res.json(partyHistoryPayload({
+    module: 'purchase', page, size,
+    summary: summary.rows[0], ledger: ledger.rows[0],
+    lineCount: counted.rows[0].line_count, rows: listed.rows
+  }));
+}));
+
+// The two invoice tables are what makes an invoice B2B or B2C -- there is
+// no classification formula here that could disagree with the rest of the
+// app, only the table the row already lives in. type_key travels with
+// every row because invoice_items needs it (rule 2).
+const INVOICE_HEADER_COLUMNS = `
+      id, invoice_number, invoice_date, customer_name, phone,
+      total_amount, amount_paid, payment_status, taxable_amount, gst_amount,
+      transport_charge, transport_gst_amount, created_at`;
+
+function invoiceUnion(where) {
+  return `
+      SELECT 'b2b'::text AS type_key, ${INVOICE_HEADER_COLUMNS}
+        FROM b2b_invoices ${where}
+      UNION ALL
+      SELECT 'b2c'::text AS type_key, ${INVOICE_HEADER_COLUMNS}
+        FROM b2c_invoices ${where}`;
+}
+
+// A customer is name + phone, because there is no customer_id to use.
+// Both halves are normalised so " Ravi " and "ravi" are one party.
+const CUSTOMER_NAME_KEY = `lower(btrim(COALESCE(customer_name, '')))`;
+const CUSTOMER_PHONE_KEY = `btrim(COALESCE(phone, ''))`;
+
+// Default (2), as approved: a B2C row with no name is not a party and is
+// left out of the grouping -- but one that recorded a phone number is
+// still findable by that number, so the money is not simply lost from the
+// page. A row with neither is genuinely anonymous and cannot be grouped.
+const CUSTOMER_NAMED = `(btrim(COALESCE(customer_name, '')) <> '' OR btrim(COALESCE(phone, '')) <> '')`;
+
+// GET /api/reports/party/customers?search=&from=&to=
+router.get('/party/customers', asyncRoute(async (req, res) => {
+  const { from, to } = partyRange(req);
+  const search = String(req.query.search || '').trim();
+
+  const params = [req.userId];
+  const range = rangeClause(params, from, to, 'invoice_date');
+  let searchSql = '';
+  if (search) {
+    const ph = likeParam(params, search);
+    searchSql = ` AND (lower(COALESCE(customer_name, '')) LIKE ${ph}`
+      + ` OR lower(COALESCE(phone, '')) LIKE ${ph})`;
+  }
+  const where = `WHERE user_id = $1 AND ${CUSTOMER_NAMED}${range}${searchSql}`;
+
+  const { rows } = await pool.query(`
+    WITH inv AS (${invoiceUnion(where)})
+    SELECT ${CUSTOMER_NAME_KEY} AS name_key,
+           ${CUSTOMER_PHONE_KEY} AS phone,
+           MIN(btrim(COALESCE(customer_name, ''))) AS customer_name,
+           COUNT(*)::int AS document_count,
+           COUNT(*) FILTER (WHERE type_key = 'b2b')::int AS b2b_count,
+           COUNT(*) FILTER (WHERE type_key = 'b2c')::int AS b2c_count,
+           COALESCE(SUM(total_amount), 0) AS total_billed,
+           COALESCE(SUM(amount_paid), 0) AS total_paid,
+           GREATEST(COALESCE(SUM(total_amount), 0) - COALESCE(SUM(amount_paid), 0), 0) AS outstanding,
+           to_char(MAX(invoice_date), 'YYYY-MM-DD') AS last_date,
+           -- How many DIFFERENT phone numbers this same name was billed
+           -- under. Greater than one means the page is about to show what
+           -- may be one customer as several parties, and with no
+           -- customer_id in either invoice table there is no way to know
+           -- which. Reported so the UI can say so rather than silently
+           -- merge them or silently split them.
+           COUNT(*) OVER (PARTITION BY ${CUSTOMER_NAME_KEY})::int AS same_name_groups
+      FROM inv
+     GROUP BY ${CUSTOMER_NAME_KEY}, ${CUSTOMER_PHONE_KEY}
+     ORDER BY COALESCE(SUM(total_amount), 0) DESC, MIN(btrim(COALESCE(customer_name, ''))) ASC
+     LIMIT ${PARTY_PAGE_MAX}`, params);
+
+  res.json({ parties: rows });
+}));
+
+// GET /api/reports/party/sales?name=&phone=&from=&to=&page=&size=
+//
+// Same three-part shape as /party/purchases, across both invoice tables.
+router.get('/party/sales', asyncRoute(async (req, res) => {
+  const { from, to } = partyRange(req);
+  const { page, size } = pageParams(req.query);
+
+  // PRESENT and EMPTY are different questions, and conflating them was a
+  // bug. "This name, billed with no phone number" is a real party, and it
+  // is NOT the same party as the same name billed WITH a number -- those
+  // are two groups in /party/customers, because there is no customer_id to
+  // tell them apart. Branching on truthiness made an empty phone mean "any
+  // phone", so opening the blank-phone group returned every invoice under
+  // that name and the detail panel contradicted the row that was clicked.
+  //
+  // So an absent parameter means "do not filter on this half", and one that
+  // is present but empty means "this half of the identity is blank" --
+  // which the normalised keys match, because both COALESCE a NULL to ''.
+  const hasName = req.query.name !== undefined;
+  const hasPhone = req.query.phone !== undefined;
+  const name = String(req.query.name == null ? '' : req.query.name).trim();
+  const phone = String(req.query.phone == null ? '' : req.query.phone).trim();
+  if (!hasName && !hasPhone) throw bad('Give name or phone.');
+  // Both present and both blank asks for the anonymous bucket, which is not
+  // a party at all (see CUSTOMER_NAMED) and could only ever be empty.
+  if (!name && !phone) throw bad('Give a name or a phone number to identify the customer.');
+
+  const params = [req.userId];
+  let party = '';
+  if (hasName) { params.push(name.toLowerCase()); party += ` AND ${CUSTOMER_NAME_KEY} = $${params.length}`; }
+  if (hasPhone) { params.push(phone); party += ` AND ${CUSTOMER_PHONE_KEY} = $${params.length}`; }
+  const range = rangeClause(params, from, to, 'invoice_date');
+  const where = `WHERE user_id = $1 AND ${CUSTOMER_NAMED}${party}${range}`;
+  const union = invoiceUnion(where);
+
+  const summarySql = `
+    WITH inv AS (${union})
+    SELECT COUNT(*)::int AS document_count,
+           COALESCE(SUM(total_amount), 0) AS total_billed,
+           COALESCE(SUM(amount_paid), 0) AS total_paid,
+           GREATEST(COALESCE(SUM(total_amount), 0) - COALESCE(SUM(amount_paid), 0), 0) AS outstanding,
+           COALESCE(SUM(taxable_amount), 0) AS total_taxable,
+           COALESCE(SUM(gst_amount), 0) AS total_gst,
+           COALESCE(SUM(COALESCE(transport_charge, 0)), 0) AS total_transport_charge,
+           COALESCE(SUM(COALESCE(transport_gst_amount, 0)), 0) AS total_transport_gst,
+           to_char(MIN(invoice_date), 'YYYY-MM-DD') AS first_date,
+           to_char(MAX(invoice_date), 'YYYY-MM-DD') AS last_date
+      FROM inv`;
+
+  // Rule 4 again, and rule 2 applies to payments too: the ledger row is
+  // matched on invoice_type as well as invoice_id, because a b2b and a b2c
+  // invoice could otherwise share an id's payments.
+  const ledgerSql = `
+    WITH inv AS (${union})
+    SELECT COALESCE(SUM(pay.amount), 0) AS ledger_paid,
+           COUNT(pay.id)::int AS payment_count
+      FROM payments pay
+      JOIN inv ON pay.invoice_id = inv.id AND pay.invoice_type = inv.type_key
+     WHERE pay.user_id = $1`;
+
+  const countSql = `
+    WITH inv AS (${union})
+    SELECT COUNT(*)::int AS line_count
+      FROM inv
+      LEFT JOIN invoice_items it
+        ON it.invoice_id = inv.id AND it.invoice_type = inv.type_key AND it.user_id = $1`;
+
+  const rowsParams = params.slice();
+  rowsParams.push(size, (page - 1) * size);
+  const rowsSql = `
+    WITH inv AS (${union})
+    SELECT inv.id AS document_id,
+           inv.type_key AS document_kind,
+           COALESCE(inv.invoice_number, 'B2C-' || upper(left(inv.id::text, 8))) AS document_number,
+           to_char(inv.invoice_date, 'YYYY-MM-DD') AS document_date,
+           COALESCE(NULLIF(btrim(COALESCE(inv.customer_name, '')), ''), 'Walk-in Customer (B2C)') AS party_name,
+           inv.total_amount AS document_total,
+           inv.amount_paid AS document_paid,
+           inv.payment_status,
+           COALESCE(inv.transport_charge, 0) AS transport_charge,
+           COALESCE(inv.transport_gst_amount, 0) AS transport_gst_amount,
+           it.id AS line_id,
+           it.product_name, it.hsn_code, it.unit,
+           it.quantity, it.rate, it.gst_percentage,
+           it.taxable_value, it.gst_amount,
+           it.total_amount AS line_total
+      FROM inv
+      LEFT JOIN invoice_items it
+        ON it.invoice_id = inv.id AND it.invoice_type = inv.type_key AND it.user_id = $1
+     ORDER BY inv.invoice_date DESC, inv.created_at DESC, inv.invoice_number DESC,
+              it.sort_order ASC NULLS LAST, it.created_at ASC, it.id ASC
+     LIMIT $${rowsParams.length - 1} OFFSET $${rowsParams.length}`;
+
+  const [summary, ledger, counted, listed] = await Promise.all([
+    pool.query(summarySql, params),
+    pool.query(ledgerSql, params),
+    pool.query(countSql, params),
+    pool.query(rowsSql, rowsParams)
+  ]);
+
+  res.json(partyHistoryPayload({
+    module: 'sales', page, size,
+    summary: summary.rows[0], ledger: ledger.rows[0],
+    lineCount: counted.rows[0].line_count, rows: listed.rows
+  }));
+}));
+
+// One response shape for both modules, so the page renders either with the
+// same code. paid_matches_ledger is computed here, in paise, rather than
+// left to the browser to compare two floating point strings.
+function partyHistoryPayload({ module, page, size, summary, ledger, lineCount, rows }) {
+  const headerPaid = Math.round((parseFloat(summary.total_paid) || 0) * 100);
+  const ledgerPaid = Math.round((parseFloat(ledger.ledger_paid) || 0) * 100);
+  return {
+    module,
+    summary,
+    ledger: {
+      ledger_paid: ledger.ledger_paid,
+      payment_count: ledger.payment_count,
+      // Equal by invariant: payments.js recomputes the header from the
+      // ledger inside the same transaction as the ledger write. Reported
+      // so the page can prove it instead of trusting it.
+      paid_matches_ledger: headerPaid === ledgerPaid,
+      difference_paise: headerPaid - ledgerPaid
+    },
+    page: {
+      page, size,
+      line_count: lineCount,
+      page_count: Math.max(1, Math.ceil(lineCount / size))
+    },
+    rows
+  };
+}
+
+// GET /api/reports/party/trend?mode=vendor|customer&grain=month|year&from=&to=&top=
+//
+// Buckets and a ranking, both from document headers. The bucket label is
+// produced by to_char in SQL (rule 3): a month bucket computed in JS from
+// a serialised DATE moves every first-of-the-month invoice into the month
+// before it.
+router.get('/party/trend', asyncRoute(async (req, res) => {
+  const { from, to } = partyRange(req);
+  const mode = String(req.query.mode || 'vendor').toLowerCase();
+  if (!TREND_MODES.has(mode)) throw bad('mode must be vendor or customer.');
+  const grain = String(req.query.grain || 'month').toLowerCase();
+  if (!TREND_GRAINS.has(grain)) throw bad('grain must be month or year.');
+  const topRaw = parseInt(req.query.top, 10) || PARTY_TOP_DEFAULT;
+  const top = Math.min(PARTY_TOP_MAX, Math.max(1, topRaw));
+
+  // Chosen by code from a validated enum. Never built from caller text.
+  const fmt = grain === 'year' ? 'YYYY' : 'YYYY-MM';
+
+  const params = [req.userId];
+  let source;
+  let partyKey;
+  let partyName;
+  if (mode === 'vendor') {
+    const range = rangeClause(params, from, to, 'purchase_date');
+    partyKey = `COALESCE(vendor_id::text, 'name:' || lower(btrim(vendor_name)))`;
+    partyName = `MIN(btrim(vendor_name))`;
+    source = `
+      SELECT purchase_date AS d, total_amount, amount_paid,
+             vendor_id, vendor_name
+        FROM purchases
+       WHERE user_id = $1${range}`;
+  } else {
+    const range = rangeClause(params, from, to, 'invoice_date');
+    partyKey = `${CUSTOMER_NAME_KEY} || '|' || ${CUSTOMER_PHONE_KEY}`;
+    partyName = `MIN(NULLIF(btrim(COALESCE(customer_name, '')), ''))`;
+    const where = `WHERE user_id = $1 AND ${CUSTOMER_NAMED}${range}`;
+    source = `
+      SELECT invoice_date AS d, total_amount, amount_paid,
+             customer_name, phone
+        FROM b2b_invoices ${where}
+      UNION ALL
+      SELECT invoice_date AS d, total_amount, amount_paid,
+             customer_name, phone
+        FROM b2c_invoices ${where}`;
+  }
+
+  const bucketSql = `
+    WITH src AS (${source})
+    SELECT to_char(d, '${fmt}') AS period,
+           COUNT(*)::int AS document_count,
+           COALESCE(SUM(total_amount), 0) AS total_billed,
+           COALESCE(SUM(amount_paid), 0) AS total_paid
+      FROM src
+     GROUP BY to_char(d, '${fmt}')
+     ORDER BY period ASC`;
+
+  const topSql = `
+    WITH src AS (${source})
+    SELECT ${partyKey} AS party_key,
+           ${partyName} AS party_name,
+           COUNT(*)::int AS document_count,
+           COALESCE(SUM(total_amount), 0) AS total_billed,
+           COALESCE(SUM(amount_paid), 0) AS total_paid
+      FROM src
+     GROUP BY ${partyKey}
+     ORDER BY COALESCE(SUM(total_amount), 0) DESC, ${partyName} ASC
+     LIMIT ${top}`;
+
+  const [buckets, ranked] = await Promise.all([
+    pool.query(bucketSql, params),
+    pool.query(topSql, params)
+  ]);
+
+  res.json({
+    mode, grain, top,
+    buckets: buckets.rows,
+    leaders: ranked.rows,
+    totals: {
+      document_count: buckets.rows.reduce((s, b) => s + b.document_count, 0),
+      total_billed: buckets.rows.reduce((s, b) => s + (parseFloat(b.total_billed) || 0), 0).toFixed(2),
+      total_paid: buckets.rows.reduce((s, b) => s + (parseFloat(b.total_paid) || 0), 0).toFixed(2)
+    }
+  });
+}));
+
 // ── POST /api/reports/workbook ───────────────────────────────────────
 //
 // Writes an .xlsx and streams it back. The caller sends the rows it has
