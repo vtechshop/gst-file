@@ -32,8 +32,47 @@ router.get('/config', asyncRoute(async (req, res) => {
   res.json({ product_api_url: row.product_api_url || '', has_key: !!row.has_key });
 }));
 
+// Is this actually a URL we could fetch?
+//
+// Checked on the way IN, because the alternative is finding out days later
+// at the other end of the system. A product API key was once pasted into
+// this field; it stored fine, and the failure surfaced only when Sync Now
+// built `<the key>?page=1&limit=50`, fetch() rejected it, and the user was
+// told "502 upstream_failed" — a message about the supplier's API, for a
+// value that never reached it. A credential also has no business sitting
+// in this column: unlike product_api_key it IS returned to the browser by
+// GET /config, so a key stored here is a key published.
+//
+// Blank stays valid. Clearing the field is how a company turns Product
+// Sync off, and refusing it would make that impossible.
+function validateProductApiUrl(value) {
+  const raw = (value == null ? '' : String(value)).trim();
+  if (!raw) return null;                    // clearing — allowed, no error
+
+  let parsed;
+  try { parsed = new URL(raw); } catch { return 'Product API URL must be a valid HTTP/HTTPS URL.'; }
+
+  // Only the two schemes the sync can actually fetch. This is what rejects
+  // a bare credential such as "vt_live_…": it has no scheme at all, so it
+  // never parses in the first place.
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return 'Product API URL must be a valid HTTP/HTTPS URL.';
+  }
+  if (!parsed.hostname) return 'Product API URL must be a valid HTTP/HTTPS URL.';
+  return null;
+}
+
 router.patch('/config', asyncRoute(async (req, res) => {
   const { product_api_url, product_api_key, clear_key } = req.body;
+
+  // Rejected before anything is written, so a bad value cannot replace a
+  // working one. The message names the field and never echoes the value —
+  // the value may be the credential that should not have been sent.
+  if (product_api_url !== undefined) {
+    const problem = validateProductApiUrl(product_api_url);
+    if (problem) { const e = new Error(problem); e.status = 400; e.expose = true; e.code = 'invalid_url'; throw e; }
+  }
+
   const sets = [];
   const values = [];
   if (product_api_url !== undefined) { sets.push(`product_api_url = $${sets.length + 1}`); values.push(product_api_url || null); }
@@ -124,4 +163,8 @@ router.get('/', asyncRoute(async (req, res) => {
   }
 }));
 
+// The router stays the default export so app.js is unchanged; the URL rule
+// is attached so it can be tested directly, without standing up a server
+// and a database to prove that a credential is not a URL.
 module.exports = router;
+module.exports.validateProductApiUrl = validateProductApiUrl;
