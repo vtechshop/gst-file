@@ -458,7 +458,12 @@ router.post('/:type/save-with-items', asyncRoute(async (req, res) => {
     // delivery is taxed at the principal supply's rate, and letting the
     // browser name that rate would let it choose its own tax.
     const rate = principalGstRate(items);
-    const gst = transportGstAmount(check.value, rate);
+    // The supply type goes in because this figure sits on the same row as
+    // the cgst/sgst/igst columns and has to be the same tax they carry: an
+    // intra-state charge is taxed as two halves, so its tax is the sum of
+    // them. See transportGstAmount(). A payload that names no supply type
+    // gets the single-step rounding this has always used.
+    const gst = transportGstAmount(check.value, rate, header.supply_type);
     if (check.value > 0 && gst === null) {
       const e = new Error(
         'Transport is taxed at the rate of the principal supply, and this invoice does not have '

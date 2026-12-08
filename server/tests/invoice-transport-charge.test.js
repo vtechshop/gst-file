@@ -107,6 +107,12 @@ function machineLine(supply) {
   };
 }
 
+// The app's own rounding, so a paisa comparison here is the same comparison
+// the application makes (client/js/utilities/utils.js round2).
+function round2(n) {
+  return Number(Math.round(Number(Number(n) + 'e2')) + 'e-2');
+}
+
 function rollup(transport, { supply = 'intrastate', formPrefix = 'invoice' } = {}) {
   const sb = load({ supply, formPrefix });
   sb.__setItems([machineLine(supply)]);
@@ -164,6 +170,82 @@ test('T4 a decimal charge rounds by the app rounding, not a new rule', () => {
   assert.strictEqual(out.taxable_amount, 3700.55);
 });
 
+// The quoted delivery tax is the tax that is actually charged.
+//
+// An intra-state delivery is taxed twice at half the rate - CGST at 9% and
+// SGST at 9% on an 18% supply - so the tax charged is the sum of those two
+// halves, which is not always round2() of the combined figure. 55.40 at
+// 12% is 3.32 and 3.32: 6.64, where rounding 6.648 in one step says 6.65.
+// Only the split ever reaches the IGST/CGST/SGST totals, so the one-step
+// figure was a paisa out of step with the tax the invoice carried - and it
+// is the figure that was shown on screen, stored in transport_gst_amount
+// and printed as "Transport GST", which made the printed totals column
+// fail to add up to the Grand Total.
+//
+// No total moves: taxable_amount, gst_amount, igst/cgst/sgst, round_off
+// and total_amount all came from the split already.
+test('T4b the quoted delivery tax is the tax actually added, to the paisa', () => {
+  const { transportGstAmount } = require('../src/utils/validation');
+
+  // Charges whose combined tax lands on a half paisa at 18%.
+  for (const charge of ['55.4', '16.75', '0.25', '8.05', '122.25']) {
+    const intra = rollup(charge, { supply: 'intrastate' }).out;
+    const parts = round2((intra.cgst - 243) + (intra.sgst - 243) + intra.igst);
+    assert.strictEqual(intra.transport_gst_amount, parts,
+      charge + ': the quoted tax is the sum of its own split');
+    assert.strictEqual(intra.gst_amount, round2(486 + intra.transport_gst_amount),
+      charge + ': the GST total grew by exactly the quoted delivery tax');
+    assert.strictEqual(intra.taxable_amount, round2(2700 + Number(charge)));
+    assert.strictEqual(intra.total_amount,
+      Math.round(intra.taxable_amount + intra.gst_amount + intra.cess_amount));
+    // the server stores the same figure the screen showed
+    assert.strictEqual(transportGstAmount(Number(charge), 18, 'intrastate'),
+      intra.transport_gst_amount, charge + ': screen and row agree');
+
+    // Inter-state has no halves, so nothing about it changes.
+    const inter = rollup(charge, { supply: 'interstate' }).out;
+    assert.strictEqual(inter.transport_gst_amount, round2(inter.igst - 486));
+    assert.strictEqual(transportGstAmount(Number(charge), 18, 'interstate'),
+      inter.transport_gst_amount);
+  }
+
+  // The one that showed it, at the rate that shows it.
+  assert.strictEqual(transportGstAmount(55.4, 12, 'intrastate'), 6.64);
+  assert.strictEqual(transportGstAmount(55.4, 12, 'interstate'), 6.65);
+
+  // Every figure the existing cases pin is untouched - whole-paisa taxes
+  // split evenly and were never affected.
+  assert.strictEqual(rollup('1000', { supply: 'intrastate' }).out.transport_gst_amount, 180);
+  assert.strictEqual(rollup('1000.55', { supply: 'intrastate' }).out.transport_gst_amount, 180.1);
+  assert.strictEqual(rollup('1000', { supply: 'interstate' }).out.transport_gst_amount, 180);
+});
+
+test('T4c the printed column adds up when the delivery tax has a half paisa in it', () => {
+  // The row as the fixed route writes it for 55.40 of delivery on a 2700
+  // machine at 18%: CGST 243 + 4.99, SGST 243 + 4.99, so 9.98 of delivery
+  // tax, not the 9.97 a one-step rounding of 9.972 would have stored.
+  const sb = load();
+  const charged = rollup('55.4', { supply: 'intrastate' }).out;
+  const inv = {
+    supply_type: 'intrastate',
+    taxable_amount: charged.taxable_amount, gst_amount: charged.gst_amount,
+    cgst: charged.cgst, sgst: charged.sgst, igst: charged.igst,
+    round_off: charged.round_off, total_amount: charged.total_amount,
+    transport_charge: charged.transport_charge,
+    transport_gst_amount: charged.transport_gst_amount
+  };
+  const t = sb.invoiceTransportParts(inv);
+  // The goods side comes back whole - no paisa shaved off the machine.
+  assert.strictEqual(t.productTaxable, 2700);
+  assert.strictEqual(t.productCgst, 243);
+  assert.strictEqual(t.productSgst, 243);
+  assert.strictEqual(sb.invoiceMachineTotal(inv, t), 3186);
+  // and the column adds to the stored grand total
+  assert.strictEqual(
+    round2(sb.invoiceMachineTotal(inv, t) + t.charge + t.gst + inv.round_off),
+    inv.total_amount, 'goods + charge + its tax + rounding is the stored total');
+});
+
 test('T17 the product line is untouched by any transport charge', () => {
   const { sb } = rollup('1000');
   const row = sb.__get('currentItems')[0];
@@ -212,7 +294,8 @@ test('T10b the split is calcGST, not a second copy of the rule', () => {
   // The rate is stated once and the split is delegated - so the file must
   // not contain its own /2 for transport, or its own 'interstate' branch.
   assert.match(ITEMS, /function invoicePrincipalGstRate\(\)/);
-  assert.match(ITEMS, /return \{ \.\.\.calcGST\(charge, rate, getInvoiceSupplyType\(\)\), rate \};/);
+  assert.match(ITEMS, /const split = calcGST\(charge, rate, getInvoiceSupplyType\(\)\);/);
+  assert.match(ITEMS, /return \{ \.\.\.split, gstAmount, rate \};/);
   const fn = ITEMS.slice(ITEMS.indexOf('function invoiceTransportTax'),
     ITEMS.indexOf('function onTransportChargeInput'));
   assert.ok(!/interstate/.test(fn), 'transport must not classify supply type itself');
@@ -775,6 +858,67 @@ test('T11/T12 the charge and its tax save and read back', async () => {
   const [read] = await readInvoice(id);
   assert.strictEqual(Number(read.transport_charge), 1000);
   assert.strictEqual(Number(read.transport_gst_amount), 180);
+});
+
+test('T11c an intra-state charge stores the tax its two halves add up to', async () => {
+  // 55.40 of delivery on an 18% supply is CGST 4.99 + SGST 4.99 = 9.98.
+  // Rounding the combined 9.972 in one step stores 9.97, a paisa less than
+  // the tax in the cgst/sgst columns beside it - which is what made the
+  // printed totals column fail to add up to the Grand Total. The supply
+  // type reaching the route is the whole point of this case, so it goes
+  // through the real HTTP save and the row is read back.
+  // header() above states an 18% taken in one step, which is the figure
+  // this case exists to reject, so the two headers here are written out in
+  // full: these are the figures the browser's own rollup produces, stated
+  // rather than derived. 55.40 at 18% is CGST 4.99 and SGST 4.99.
+  const intraHeader = {
+    customer_name: 'Transport Test Co', invoice_number: 'TR-HALF-' + Date.now(),
+    invoice_date: '2026-09-10', supply_type: 'intrastate', gst_number: '29AABCU9603R1ZM',
+    taxable_amount: 2755.40, gst_percentage: 18, gst_amount: 495.98,
+    igst: 0, cgst: 247.99, sgst: 247.99,
+    total_amount: 3251, round_off: -0.38,
+    transport_charge: 55.4, transport_gst_amount: 9999
+  };
+  const r = await save({ editId: null, header: intraHeader, items: line() });
+  assert.strictEqual(r.status, 200, msg(r));
+  const row = (await db.query(
+    'SELECT transport_charge, transport_gst_amount, gst_amount, cgst, sgst, igst, supply_type'
+    + ' FROM b2b_invoices WHERE id=$1', [r.body.invoiceId])).rows[0];
+  assert.strictEqual(row.supply_type, 'intrastate');
+  assert.strictEqual(Number(row.transport_charge), 55.4);
+  assert.strictEqual(Number(row.transport_gst_amount), 9.98,
+    'the sum of the halves, not 9.97 - and not the 9999 the caller claimed');
+  // and that figure is exactly the delivery tax sitting inside the GST total
+  assert.strictEqual(round2(Number(row.gst_amount) - 486), Number(row.transport_gst_amount),
+    'the stored delivery tax is the amount the GST total grew by');
+  assert.strictEqual(round2((Number(row.cgst) - 243) + (Number(row.sgst) - 243)),
+    Number(row.transport_gst_amount), 'and it is what the two halves come to');
+
+  // Inter-state has no halves, so there is no second rounding to lose a
+  // paisa in: the one-step figure IS the IGST.
+  const interHeader = {
+    customer_name: 'Transport Test Co', invoice_number: 'TR-HALF-I-' + Date.now(),
+    invoice_date: '2026-09-10', supply_type: 'interstate', gst_number: '29AABCU9603R1ZM',
+    taxable_amount: 2755.40, gst_percentage: 18, gst_amount: 495.97,
+    igst: 495.97, cgst: 0, sgst: 0,
+    total_amount: 3251, round_off: -0.37,
+    transport_charge: 55.4, transport_gst_amount: null
+  };
+  // line() is the intra-state line; only the HEADER's supply type decides
+  // how the delivery tax is derived, which is what this half checks.
+  const i = await save({ editId: null, header: interHeader, items: line() });
+  assert.strictEqual(i.status, 200, msg(i));
+  const inter = (await db.query(
+    'SELECT transport_gst_amount, igst, gst_amount FROM b2b_invoices WHERE id=$1',
+    [i.body.invoiceId])).rows[0];
+  assert.strictEqual(Number(inter.transport_gst_amount), 9.97);
+  assert.strictEqual(round2(Number(inter.igst) - 486), Number(inter.transport_gst_amount));
+
+  // The whole-paisa case is unchanged by any of this.
+  const plain = await save({ editId: null, header: header(1000), items: line() });
+  assert.strictEqual(Number((await db.query(
+    'SELECT transport_gst_amount FROM b2b_invoices WHERE id=$1',
+    [plain.body.invoiceId])).rows[0].transport_gst_amount), 180);
 });
 
 test('T11b blank transport stores NULL, and the invoice is unchanged', async () => {

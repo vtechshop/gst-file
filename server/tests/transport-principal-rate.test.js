@@ -258,7 +258,9 @@ test('P13 principalGstRate reads the line items, server-side', () => {
 
 test('P14 the route derives the rate from the items and refuses when it cannot', () => {
   assert.match(ROUTE, /const rate = principalGstRate\(items\);/);
-  assert.match(ROUTE, /const gst = transportGstAmount\(check\.value, rate\);/);
+  // The supply type goes in so the stored figure is the same tax the
+  // cgst/sgst columns beside it carry - see transportGstAmount().
+  assert.match(ROUTE, /const gst = transportGstAmount\(check\.value, rate, header\.supply_type\);/);
   assert.match(ROUTE, /transport_rate_indeterminate/);
   assert.match(ROUTE, /header\.transport_gst_amount = gst;/);
   // The browser's own figure is never what gets stored.

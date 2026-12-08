@@ -680,7 +680,10 @@ router.post('/:type/save', asyncRoute(async (req, res) => {
     if (!check.valid) {
       const e = new Error(check.error); e.status = 400; e.expose = true; throw e;
     }
-    const gst = transportGstAmount(check.value, principalGstRate(items));
+    // The supply type goes in for the reason a tax invoice passes it: the
+    // figure sits beside the cgst/sgst/igst columns and has to be the same
+    // tax they carry. See transportGstAmount().
+    const gst = transportGstAmount(check.value, principalGstRate(items), document.supply_type);
     if (check.value > 0 && gst === null) {
       const e = new Error(
         'Transport is taxed at the rate of the principal supply, and this proforma does not have '

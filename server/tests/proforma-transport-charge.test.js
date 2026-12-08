@@ -196,6 +196,52 @@ test('PT3 intra state: 2700 + 1000 at 18% gives 4366, split CGST/SGST', () => {
   assert.strictEqual(out.total_amount, 4366);
 });
 
+// The quoted delivery tax is the tax the quotation actually carries.
+//
+// An intra-state delivery is taxed twice at half the rate, so its tax is
+// the sum of those two halves - which is not always round2() of the
+// combined figure. Only the split reaches the proforma's own igst/cgst/
+// sgst columns (see the rollup in proforma-entry.js), so a one-step
+// rounding quoted, stored and printed a figure a paisa out of step with
+// them, and the printed totals column failed to add up to the quoted
+// total. The invoice carried the identical defect; both are fixed through
+// invoiceTransportTax(), which is the one engine the two share.
+test('PT4b the quoted delivery tax is the tax actually added, to the paisa', async () => {
+  const { transportGstAmount } = require('../src/utils/validation');
+  const r2 = n => Number(Math.round(Number(Number(n) + 'e2')) + 'e-2');
+
+  for (const charge of ['55.4', '16.75', '0.25', '8.05']) {
+    const out = rollup(charge);
+    const parts = r2((out.cgst - 243) + (out.sgst - 243) + out.igst);
+    assert.strictEqual(out.transport_gst_amount, parts,
+      charge + ': the quoted tax is the sum of its own split');
+    assert.strictEqual(out.gst_amount, r2(486 + out.transport_gst_amount),
+      charge + ': the GST total grew by exactly the quoted delivery tax');
+    assert.strictEqual(out.taxable_amount, r2(2700 + Number(charge)));
+    // and the server stores that same figure
+    assert.strictEqual(transportGstAmount(Number(charge), 18, 'intrastate'),
+      out.transport_gst_amount);
+
+    const inter = rollup(charge, { supply: 'interstate' });
+    assert.strictEqual(inter.transport_gst_amount, r2(inter.igst - 486),
+      charge + ': inter-state has no halves to lose a paisa in');
+    assert.strictEqual(transportGstAmount(Number(charge), 18, 'interstate'),
+      inter.transport_gst_amount);
+  }
+
+  // The save sends the supply type the derivation needs, and never its own
+  // tax - the route reads one and derives the other.
+  const saved = await saveWith('55.4');
+  assert.strictEqual(saved.doc.supply_type, 'intrastate');
+  assert.ok(!Object.prototype.hasOwnProperty.call(saved.doc, 'transport_gst_amount'),
+    'the quotation never sends the tax it would like stored');
+  assert.strictEqual(Number(saved.doc.transport_charge), 55.4);
+
+  // Every figure the cases above pin is untouched.
+  assert.strictEqual(rollup('1000').transport_gst_amount, 180);
+  assert.strictEqual(rollup('1000', { supply: 'interstate' }).transport_gst_amount, 180);
+});
+
 test('PT4 inter state: the whole transport tax is IGST', () => {
   const out = rollup('1000', { supply: 'interstate' });
   assert.strictEqual(out.igst, 666);
@@ -581,7 +627,7 @@ test('PT24 the save route derives the tax with the invoice\'s own three rules, f
   const entry = DOCS.slice(DOCS.indexOf('proforma_invoice: {'), DOCS.indexOf('purchase_order:  {'));
   assert.match(entry, /transport: true/, 'and that type is the proforma');
   assert.match(DOCS, /validateTransportCharge\(document\.transport_charge\)/);
-  assert.match(DOCS, /transportGstAmount\(check\.value, principalGstRate\(items\)\)/);
+  assert.match(DOCS, /transportGstAmount\(check\.value, principalGstRate\(items\), document\.supply_type\)/);
   assert.ok(DOCS.indexOf("allowed.push('transport_gst_amount')") > DOCS.indexOf('!immutable.has(c)'),
     'the derived tax is written past the immutable filter - this route is its one writer');
 
@@ -728,6 +774,43 @@ test('PD1 the charge saves, and its tax is DERIVED - a client-supplied tax is ig
   assert.strictEqual(n(s.transport_gst_amount), 180, 'derived from the charge and the principal rate');
   assert.strictEqual(n(s.taxable_amount), 3700);
   assert.strictEqual(n(s.total_amount), 4366);
+});
+
+test('PD1b an intra-state charge stores the tax its two halves add up to', async () => {
+  // 55.40 of delivery on an 18% supply is CGST 4.99 + SGST 4.99 = 9.98.
+  // pdoc() states an 18% taken in one step, which is the figure this case
+  // exists to reject, so the figures the browser's own rollup produces are
+  // written out here instead. The supply type reaching the route is the
+  // point, so it goes through the real HTTP save and the row is read back.
+  const d = pdoc(undefined, {
+    supply_type: 'intrastate', transport_charge: 55.4, transport_gst_amount: 9999,
+    taxable_amount: 2755.40, gst_amount: 495.98, igst: 0, cgst: 247.99, sgst: 247.99,
+    total_amount: 3251
+  });
+  const r = await save({ document: d, items: [dbLine()] });
+  assert.strictEqual(r.status, 200, msg(r));
+  const s = await stored(r.body.document.id);
+  assert.strictEqual(n(s.transport_charge), 55.4);
+  assert.strictEqual(n(s.transport_gst_amount), 9.98,
+    'the sum of the halves, not 9.97 - and not the 9999 the caller claimed');
+  assert.strictEqual(Math.round((n(s.gst_amount) - 486) * 100) / 100, n(s.transport_gst_amount),
+    'the stored delivery tax is the amount the quoted GST grew by');
+
+  // Inter-state has no halves to lose a paisa in.
+  const i = await save({
+    document: pdoc(undefined, {
+      supply_type: 'interstate', transport_charge: 55.4,
+      taxable_amount: 2755.40, gst_amount: 495.97, igst: 495.97, cgst: 0, sgst: 0,
+      total_amount: 3251
+    }),
+    items: [dbLine()]
+  });
+  assert.strictEqual(i.status, 200, msg(i));
+  assert.strictEqual(n((await stored(i.body.document.id)).transport_gst_amount), 9.97);
+
+  // The whole-paisa case is unchanged.
+  const plain = await save({ document: pdoc(1000), items: [dbLine()] });
+  assert.strictEqual(n((await stored(plain.body.document.id)).transport_gst_amount), 180);
 });
 
 test('PD2 blank stores NULL, zero stores 0, and an old-shaped save stores NULL', async () => {
