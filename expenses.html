@@ -6,6 +6,12 @@
   <title>Expenses - GST Management System</title>
   <link rel="stylesheet" href="client/css/style.css?v=35">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
+  <!-- SheetJS from jsDelivr, which the app's own Content-Security-Policy
+       already allows (script-src in server/src/app.js). cdn.sheetjs.com is
+       NOT on that list, so loading it there is blocked by the browser and
+       the export silently does nothing - see reports.html / hsn.html /
+       gstr3b.html, which still point at the blocked host. -->
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <script src="shared/india-districts.js?v=29"></script>
   <script src="client/js/api/apiClient.js?v=30"></script>
   <script src="client/js/api/backup.js?v=29"></script>
@@ -17,7 +23,8 @@
   <script src="client/js/utilities/utils.js?v=36"></script>
   <script src="client/js/core/search.js?v=29"></script>
   <script src="client/js/pages/profile.js?v=43"></script>
-  <script src="client/js/pages/expenses.js?v=29"></script>
+  <script src="client/js/utilities/export.js?v=30"></script>
+  <script src="client/js/pages/expenses.js?v=30"></script>
 </head>
 <body>
 <div class="app-layout">
@@ -143,9 +150,62 @@
             <label for="expDescription">Description</label>
             <input type="text" id="expDescription" class="form-control">
           </div>
+          <!-- The longer remark. Description is the one line that appears in
+               the Expense History row; this does not, so there is room here
+               for who approved it or which month's rent it settles. -->
+          <div class="form-group mb-16">
+            <label for="expNotes">Notes <span class="fs-11 text-muted-sm">(Optional)</span></label>
+            <textarea id="expNotes" class="form-control" rows="2"></textarea>
+          </div>
           <div class="btn-group">
             <button type="button" class="btn btn-primary" id="expSaveBtn" onclick="saveExpense()"><i class="fas fa-save"></i> Save Expense</button>
             <button type="button" class="btn btn-secondary" onclick="resetExpense()"><i class="fas fa-redo"></i> Reset</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Summary - read only, computed from the expenses already loaded.
+           Today and This Month are the true totals and deliberately IGNORE
+           the filters; the two tables below describe the FILTERED view,
+           which is also exactly what Export Excel writes. -->
+      <div class="card mb-20">
+        <div class="card-header">
+          <span class="card-title"><i class="fas fa-chart-pie"></i> Expense Summary</span>
+        </div>
+        <div class="card-body">
+          <div class="stat-grid mb-20">
+            <div class="stat-card border-teal">
+              <div class="stat-icon teal"><i class="fas fa-calendar-day"></i></div>
+              <div class="stat-info"><div class="stat-label">Today's Expenses</div><div class="stat-value" id="expSumToday">&#8377;0.00</div></div>
+            </div>
+            <div class="stat-card border-purple">
+              <div class="stat-icon purple"><i class="fas fa-calendar-alt"></i></div>
+              <div class="stat-info"><div class="stat-label">This Month</div><div class="stat-value" id="expSumMonth">&#8377;0.00</div></div>
+            </div>
+            <div class="stat-card border-blue">
+              <div class="stat-icon blue"><i class="fas fa-filter"></i></div>
+              <div class="stat-info"><div class="stat-label">Filtered Total</div><div class="stat-value" id="expSumFiltered">&#8377;0.00</div></div>
+            </div>
+          </div>
+          <div class="form-grid cols-2">
+            <div>
+              <div class="section-title mb-14">Category-wise Totals</div>
+              <div class="table-wrapper">
+                <table class="data-table">
+                  <thead><tr><th>Category</th><th class="text-right">Count</th><th class="text-right">Amount</th></tr></thead>
+                  <tbody id="expSumCategoryBody"></tbody>
+                </table>
+              </div>
+            </div>
+            <div>
+              <div class="section-title mb-14">Date-wise Report</div>
+              <div class="table-wrapper" style="max-height:320px;overflow-y:auto">
+                <table class="data-table">
+                  <thead><tr><th>Date</th><th class="text-right">Count</th><th class="text-right">Amount</th></tr></thead>
+                  <tbody id="expSumDateBody"></tbody>
+                </table>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -154,11 +214,26 @@
       <div class="card">
         <div class="card-header">
           <span class="card-title"><i class="fas fa-list"></i> Expense History</span>
-          <div class="d-flex gap-10">
-            <div class="search-input-wrap w-240">
+          <div class="d-flex gap-10 flex-wrap">
+            <div class="search-input-wrap w-220">
               <i class="fas fa-search"></i>
               <input type="text" id="expSearch" class="form-control" aria-label="Search expenses">
             </div>
+            <input type="date" id="expFilterFrom" class="form-control w-150" onchange="applyExpFilters()" aria-label="Expenses from date">
+            <input type="date" id="expFilterTo" class="form-control w-150" onchange="applyExpFilters()" aria-label="Expenses up to date">
+            <select id="expFilterCategory" class="form-control w-150" onchange="applyExpFilters()" aria-label="Filter by category"><option value="">All Categories</option></select>
+            <select id="expFilterMethod" class="form-control w-130" onchange="applyExpFilters()" aria-label="Filter by payment mode">
+              <option value="">All Modes</option>
+              <option value="cash">Cash</option>
+              <option value="upi">UPI</option>
+              <option value="bank_transfer">Bank Transfer</option>
+              <option value="cheque">Cheque</option>
+              <option value="card">Card</option>
+              <option value="other">Other</option>
+            </select>
+            <button type="button" class="btn btn-secondary btn-sm text-nowrap" onclick="clearExpFilters()" title="Clear every filter"><i class="fas fa-times"></i> Clear</button>
+            <!-- Writes exactly the rows the filters leave, in the order shown. -->
+            <button type="button" class="btn btn-secondary btn-sm text-nowrap" onclick="exportExpensesExcel()"><i class="fas fa-file-excel"></i> Export Excel</button>
           </div>
         </div>
         <div class="card-body p-0">
@@ -166,11 +241,11 @@
             <table class="data-table">
               <thead>
                 <tr>
-                  <th>#</th><th>Date</th><th>Category</th><th>Paid To</th><th>Method</th><th>Amount</th><th>Actions</th>
+                  <th>#</th><th>Date</th><th>Category</th><th>Description</th><th>Paid To</th><th>Method</th><th>Amount</th><th>Actions</th>
                 </tr>
               </thead>
               <tbody id="expTableBody">
-                <tr><td colspan="7" class="empty-state"><i class="fas fa-spinner fa-spin table-loading-icon"></i>Loading...</td></tr>
+                <tr><td colspan="8" class="empty-state"><i class="fas fa-spinner fa-spin table-loading-icon"></i>Loading...</td></tr>
               </tbody>
               <tfoot id="expTableTotal"></tfoot>
             </table>

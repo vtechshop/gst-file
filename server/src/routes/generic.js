@@ -881,7 +881,7 @@ const TABLES = {
   },
   expenses: {
     columns: ['id','user_id','category_id','category_name','expense_date','amount',
-      'payment_method','payee','description','created_at','updated_at']
+      'payment_method','payee','description','notes','created_at','updated_at']
   },
   sales_returns: {
     columns: ['id','user_id','original_invoice_id','original_invoice_type','original_invoice_number',

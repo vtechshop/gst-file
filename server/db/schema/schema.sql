@@ -1310,6 +1310,9 @@ CREATE TABLE IF NOT EXISTS expenses (
   payment_method TEXT NOT NULL DEFAULT 'cash' CHECK (payment_method IN ('cash','upi','bank_transfer','cheque','card','other')),
   payee TEXT,
   description TEXT,
+  -- The longer optional remark. Description is the one-line "what this
+  -- was" shown in the Expense History row; notes is not shown there.
+  notes TEXT,
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
