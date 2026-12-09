@@ -184,11 +184,21 @@ test('PH12 a document with no line items still appears in its party history', ()
   assert.match(PARTY, /LEFT JOIN invoice_items/, 'invoices must LEFT JOIN their items');
 });
 
-test('PH13 the page carries three tabs and the columns the brief asked for', () => {
+test('PH13 the page carries its three tabs and the columns the brief asked for', () => {
   for (const id of ['phTabPurchase', 'phTabSales', 'phTabTrend']) {
     assert.ok(PAGE.includes('id="' + id + '"'), id + ' must exist');
   }
-  assert.strictEqual((PAGE.match(/class="tab-pane/g) || []).length, 3, 'three panes');
+  // This asserted a literal three panes until the Category report was added
+  // to the same page as a fourth tab. The count is not the invariant and
+  // never was -- what matters is that every tab button has a pane, because
+  // phTabClick() pairs them BY INDEX, so one more button than pane shows a
+  // blank tab and one more pane than button hides a report completely.
+  // The three tabs this feature owns are still named above, so they cannot
+  // be removed under cover of the count being flexible.
+  const buttons = (PAGE.match(/class="tab-btn/g) || []).length;
+  const panes = (PAGE.match(/class="tab-pane/g) || []).length;
+  assert.ok(buttons >= 3, 'at least this feature\'s three tabs, got ' + buttons);
+  assert.strictEqual(panes, buttons, 'every tab button must have exactly one pane');
   for (const head of ['Date', 'Product', 'Qty', 'Rate', 'GST %', 'Line Total']) {
     assert.ok(PAGE.includes('>' + head + '<'), 'column ' + head + ' must be present');
   }

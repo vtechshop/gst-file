@@ -184,6 +184,205 @@ router.get('/invoice-details', asyncRoute(async (req, res) => {
   });
 }));
 
+// ── Category-wise totals ────────────────────────────────────
+//
+// "How much did we sell to each kind of recipient, and buy from each kind of
+// supplier." One row per GST category, totalled from document HEADERS.
+//
+// PLACEMENT, AND A WARNING FOR WHOEVER EDITS THIS COMMENT. Three test files
+// locate a region of this source with indexOf on a marker string -- the
+// product-sales route's own router.get line, the heading of the Party
+// section, and the workbook route's router.post line -- and then assert what
+// that region may read. Two consequences:
+//
+//   * This section sits ABOVE all three of those markers on purpose, so each
+//     slice still reads exactly the region it read before and this feature
+//     cannot make another feature's test pass or fail for the wrong reason.
+//
+//   * Do NOT quote any of those marker strings in this comment, or anywhere
+//     above them. indexOf finds the FIRST match, so a marker reproduced in
+//     prose up here captures the slice and the test silently measures the
+//     wrong code. The first draft of this very comment did exactly that and
+//     broke two unrelated tests, which is why it now names the markers
+//     instead of spelling them.
+//
+// WHY THE CATEGORY IS READ OFF THE DOCUMENT, NOT THE PARTY. b2b_invoices,
+// b2c_invoices and purchases each carry their own gst_category, captured when
+// the document was saved. That is the right source for a report: it is what
+// the document actually claimed, and it is what GSTR-1 was filed on. Reading
+// it from customers/vendors instead would be wrong twice over -- the invoice
+// tables have no customer_id at all, so the only link back is the customer's
+// name and phone as text, and even where that matched, a category edited on
+// the master afterwards would silently rewrite history that has already been
+// filed.
+//
+// 'regular' IS NOT THE SAME AS BLANK. The two invoice tables declare
+// gst_category NOT NULL DEFAULT 'regular', so a blank there is vanishingly
+// rare. purchases.gst_category and vendors.gst_category are NULLABLE with no
+// default, so every purchase recorded before the vendor-category migration
+// carries NULL. utils.js gstCustomerCategory() folds an unknown value into
+// 'regular', which is correct for the invoice form and for GSTR-1, and wrong
+// here: it would quietly move those older purchases into the Regular bucket
+// and overstate it. So blank keeps its own key and the page labels it "Not
+// recorded". Nothing is dropped and nothing is reassigned.
+//
+// Totals come from headers for the same reason as the Party section:
+// transport_charge and transport_gst_amount exist only on the header, and
+// round_off is not persisted at all, so a total summed from line items would
+// be short by the freight on every document that carried any. No item table
+// is read here at all -- one category per document means the header alone
+// answers the question.
+//
+// Every date leaves as characters via to_char(), never as a Date -- see the
+// note in the Party section for what node-postgres otherwise does to a DATE
+// east of Greenwich.
+
+// Deliberately its own helper rather than the Party section's rangeClause():
+// that one is declared below this point and would only work here by
+// hoisting, which would make this section quietly depend on another
+// feature's internals. Six lines is a smaller price than that coupling.
+function categoryRange(params, from, to, column) {
+  let sql = '';
+  if (from) { params.push(from); sql += ` AND ${column} >= $${params.length}`; }
+  if (to) { params.push(to); sql += ` AND ${column} <= $${params.length}`; }
+  return sql;
+}
+
+const CATEGORY_MODES = new Set(['sales', 'purchase']);
+
+// Blank, NULL and whitespace all collapse to one key, which the page shows as
+// "Not recorded". Lowercased so a stray "Regular" cannot open a second
+// bucket beside "regular".
+const CATEGORY_KEY = `lower(btrim(COALESCE(gst_category, '')))`;
+
+function categoryParams(req) {
+  const mode = String(req.query.mode || 'sales').trim().toLowerCase();
+  if (!CATEGORY_MODES.has(mode)) throw bad('mode must be sales or purchase.');
+  const from = optionalDate(req.query.from, 'from');
+  const to = optionalDate(req.query.to, 'to');
+  if (from && to && from > to) throw bad('from must not be after to.');
+  return { mode, from, to };
+}
+
+// GET /api/reports/category/summary?mode=sales|purchase&from=&to=
+//
+// One row per category, plus the period totals and a cross-check of the
+// headers' amount_paid against the payments ledger. The totals are returned
+// rather than left to the browser so the cards and the table cannot disagree.
+router.get('/category/summary', asyncRoute(async (req, res) => {
+  const { mode, from, to } = categoryParams(req);
+  const params = [req.userId];
+
+  let source;
+  let ledgerSql;
+  if (mode === 'sales') {
+    // $2/$3 are reused by both halves of the UNION; the clause is built once
+    // so the same value is not bound twice for nothing.
+    const range = categoryRange(params, from, to, 'invoice_date');
+    source = `
+        SELECT ${CATEGORY_KEY} AS cat_key, id, 'b2b' AS kind, invoice_date AS doc_date,
+               COALESCE(taxable_amount, 0) AS taxable, COALESCE(gst_amount, 0) AS gst,
+               COALESCE(transport_charge, 0) AS transport,
+               COALESCE(transport_gst_amount, 0) AS transport_gst,
+               COALESCE(total_amount, 0) AS total, COALESCE(amount_paid, 0) AS paid
+          FROM b2b_invoices
+         WHERE user_id = $1${range}
+        UNION ALL
+        SELECT ${CATEGORY_KEY} AS cat_key, id, 'b2c' AS kind, invoice_date AS doc_date,
+               COALESCE(taxable_amount, 0), COALESCE(gst_amount, 0),
+               COALESCE(transport_charge, 0), COALESCE(transport_gst_amount, 0),
+               COALESCE(total_amount, 0), COALESCE(amount_paid, 0)
+          FROM b2c_invoices
+         WHERE user_id = $1${range}`;
+    // Joined on invoice_id AND invoice_type. payments is polymorphic with no
+    // foreign key, so the id alone would let a purchase payment of the same
+    // id count against an invoice.
+    ledgerSql = `
+      WITH src AS (${source})
+      SELECT COALESCE(SUM(pm.amount), 0) AS ledger_paid, COUNT(pm.id)::int AS payment_count
+        FROM payments pm
+        JOIN src ON pm.invoice_id = src.id AND pm.invoice_type = src.kind
+       WHERE pm.user_id = $1`;
+  } else {
+    const range = categoryRange(params, from, to, 'purchase_date');
+    source = `
+        SELECT ${CATEGORY_KEY} AS cat_key, id, 'purchase' AS kind, purchase_date AS doc_date,
+               COALESCE(taxable_amount, 0) AS taxable, COALESCE(gst_amount, 0) AS gst,
+               COALESCE(transport_charge, 0) AS transport,
+               COALESCE(transport_gst_amount, 0) AS transport_gst,
+               COALESCE(total_amount, 0) AS total, COALESCE(amount_paid, 0) AS paid
+          FROM purchases
+         WHERE user_id = $1${range}`;
+    ledgerSql = `
+      WITH src AS (${source})
+      SELECT COALESCE(SUM(pm.amount), 0) AS ledger_paid, COUNT(pm.id)::int AS payment_count
+        FROM payments pm
+        JOIN src ON pm.invoice_id = src.id AND pm.invoice_type = src.kind
+       WHERE pm.user_id = $1`;
+  }
+
+  const rowsSql = `
+    WITH src AS (${source})
+    SELECT cat_key AS category,
+           COUNT(*)::int AS document_count,
+           COUNT(*) FILTER (WHERE kind = 'b2b')::int AS b2b_count,
+           COUNT(*) FILTER (WHERE kind = 'b2c')::int AS b2c_count,
+           SUM(taxable) AS total_taxable,
+           SUM(gst) AS total_gst,
+           SUM(transport) AS total_transport_charge,
+           SUM(transport_gst) AS total_transport_gst,
+           SUM(total) AS total_billed,
+           SUM(paid) AS total_paid,
+           GREATEST(SUM(total) - SUM(paid), 0) AS outstanding,
+           to_char(MIN(doc_date), 'YYYY-MM-DD') AS first_date,
+           to_char(MAX(doc_date), 'YYYY-MM-DD') AS last_date
+      FROM src
+     GROUP BY cat_key
+     ORDER BY SUM(total) DESC, cat_key ASC`;
+
+  const totalsSql = `
+    WITH src AS (${source})
+    SELECT COUNT(*)::int AS document_count,
+           COUNT(DISTINCT cat_key)::int AS category_count,
+           COALESCE(SUM(taxable), 0) AS total_taxable,
+           COALESCE(SUM(gst), 0) AS total_gst,
+           COALESCE(SUM(transport), 0) AS total_transport_charge,
+           COALESCE(SUM(transport_gst), 0) AS total_transport_gst,
+           COALESCE(SUM(total), 0) AS total_billed,
+           COALESCE(SUM(paid), 0) AS total_paid,
+           GREATEST(COALESCE(SUM(total), 0) - COALESCE(SUM(paid), 0), 0) AS outstanding,
+           to_char(MIN(doc_date), 'YYYY-MM-DD') AS first_date,
+           to_char(MAX(doc_date), 'YYYY-MM-DD') AS last_date
+      FROM src`;
+
+  const [rowsRes, totalsRes, ledgerRes] = await Promise.all([
+    pool.query(rowsSql, params),
+    pool.query(totalsSql, params),
+    pool.query(ledgerSql, params)
+  ]);
+
+  const totals = totalsRes.rows[0] || {};
+  const ledger = ledgerRes.rows[0] || {};
+  // Compared in integer paise. Two NUMERICs that print the same can differ in
+  // the last place, and a report that cries drift on a rounding artefact
+  // teaches the reader to ignore it.
+  const headerPaid = Math.round(Number(totals.total_paid || 0) * 100);
+  const ledgerPaid = Math.round(Number(ledger.ledger_paid || 0) * 100);
+
+  res.json({
+    mode,
+    period: { from: from || null, to: to || null },
+    rows: rowsRes.rows,
+    totals,
+    ledger: {
+      ledger_paid: ledger.ledger_paid || '0',
+      payment_count: ledger.payment_count || 0,
+      paid_matches_ledger: headerPaid === ledgerPaid,
+      difference_paise: headerPaid - ledgerPaid
+    }
+  });
+}));
+
 // ── GET /api/reports/product-sales ───────────────────────────────────
 //
 // "How many of each machine did we sell this month." One row per PRODUCT,

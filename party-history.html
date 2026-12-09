@@ -28,7 +28,7 @@
        other page that shows one loads this file too; without it the
        table throws ReferenceError and renders nothing at all. -->
   <script src="client/js/pages/payments.js?v=29"></script>
-  <script src="client/js/reports/party-history.js?v=2"></script>
+  <script src="client/js/reports/party-history.js?v=3"></script>
   <style>
     /* Two classes this page needs and the shared stylesheet does not have.
        Kept here rather than added to client/css/style.css, because that
@@ -125,6 +125,7 @@
         <button type="button" class="tab-btn active" id="phTabPurchase" onclick="phTabClick('purchase')"><i class="fas fa-truck-field"></i> Purchase History</button>
         <button type="button" class="tab-btn" id="phTabSales" onclick="phTabClick('sales')"><i class="fas fa-file-invoice-dollar"></i> Sales History</button>
         <button type="button" class="tab-btn" id="phTabTrend" onclick="phTabClick('trend')"><i class="fas fa-chart-line"></i> Trend</button>
+        <button type="button" class="tab-btn" id="phTabCategory" onclick="phTabClick('category')"><i class="fas fa-layer-group"></i> Category</button>
       </div>
 
       <!-- ── Purchase tab ───────────────────────────────────────────── -->
@@ -316,6 +317,78 @@
               <tbody id="phTLeaders">
                 <tr><td colspan="5" class="table-loading-row"><i class="fas fa-spinner fa-spin table-loading-icon"></i>Loading&hellip;</td></tr>
               </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Category tab. Sales by customer GST category, purchases by vendor
+           GST category, read off each DOCUMENT rather than off the party
+           master -- see the note in client/js/reports/party-history.js. -->
+      <div class="tab-pane">
+        <div class="card mb-20">
+          <div class="card-header">
+            <span class="card-title"><i class="fas fa-sliders"></i> Category Report Settings</span>
+          </div>
+          <div class="form-grid cols-3 mb-16">
+            <div class="form-group">
+              <label for="phCMode">Report</label>
+              <select id="phCMode" class="form-control" onchange="phLoadCategory()">
+                <option value="sales">Sales by customer category</option>
+                <option value="purchase">Purchases by vendor category</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="phCFrom">From date</label>
+              <input type="date" id="phCFrom" class="form-control">
+            </div>
+            <div class="form-group">
+              <label for="phCTo">To date</label>
+              <input type="date" id="phCTo" class="form-control">
+            </div>
+          </div>
+          <div class="btn-group">
+            <button type="button" class="btn btn-primary" onclick="phLoadCategory()"><i class="fas fa-rotate"></i> Apply</button>
+            <button type="button" class="btn btn-secondary" onclick="document.getElementById('phCFrom').value='';document.getElementById('phCTo').value='';phLoadCategory()"><i class="fas fa-eraser"></i> Clear Dates</button>
+          </div>
+        </div>
+
+        <div class="stat-grid mb-20" id="phCTotals"></div>
+        <div id="phCLedger" class="mb-20"></div>
+
+        <div class="card mb-20">
+          <div class="card-header">
+            <span class="card-title"><i class="fas fa-chart-pie"></i> Share by Category</span>
+          </div>
+          <!-- Fixed height for the same reason as the Trend canvas. -->
+          <div style="position:relative;height:340px">
+            <canvas id="phCChart"></canvas>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title"><i class="fas fa-table-list"></i> Category Totals</span>
+          </div>
+          <div class="table-wrapper">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>#</th><th>Category</th><th id="phCTableHead">GSTR-1 table</th>
+                  <th class="text-right">Documents</th>
+                  <th class="text-right">Taxable</th>
+                  <th class="text-right">GST</th>
+                  <th class="text-right">Transport + its GST</th>
+                  <th class="text-right">Total</th>
+                  <th class="text-right">Received / Paid</th>
+                  <th class="text-right">Outstanding</th>
+                  <th class="text-right">Share</th>
+                </tr>
+              </thead>
+              <tbody id="phCBody">
+                <tr><td colspan="11" class="table-loading-row"><i class="fas fa-spinner fa-spin table-loading-icon"></i>Loading&hellip;</td></tr>
+              </tbody>
+              <tfoot id="phCFoot"></tfoot>
             </table>
           </div>
         </div>
