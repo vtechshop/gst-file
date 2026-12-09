@@ -31,7 +31,8 @@ let phTab = 'purchase';
 const phState = {
   purchase: { parties: [], party: null, payload: null, page: 1 },
   sales:    { parties: [], party: null, payload: null, page: 1 },
-  trend:    { payload: null, chart: null }
+  trend:    { payload: null, chart: null },
+  category: { payload: null, chart: null }
 };
 
 const PH_PAGE_SIZE = 25;
@@ -60,7 +61,7 @@ async function initPartyHistory() {
 
 function phTabClick(tab) {
   phTab = tab;
-  const order = ['purchase', 'sales', 'trend'];
+  const order = ['purchase', 'sales', 'trend', 'category'];
   const i = order.indexOf(tab);
   document.querySelectorAll('.tab-btn').forEach((b, n) => b.classList.toggle('active', n === i));
   document.querySelectorAll('.tab-pane').forEach((p, n) => p.classList.toggle('active', n === i));
@@ -68,6 +69,7 @@ function phTabClick(tab) {
   // five queries before the user has chosen anything is slower for nobody's
   // benefit.
   if (tab === 'trend' && !phState.trend.payload) phLoadTrend();
+  if (tab === 'category' && !phState.category.payload) phLoadCategory();
 }
 
 // ── The date range, shared by all three tabs ─────────────────────────
@@ -480,6 +482,192 @@ function phDrawTrendChart() {
         y: {
           beginAtZero: true,
           ticks: { callback: (v) => '₹' + Number(v).toLocaleString('en-IN') }
+        }
+      }
+    }
+  });
+}
+
+
+// ── Category-wise totals ─────────────────────────────────────────────
+//
+// Sales grouped by the customer GST category, purchases by the vendor one.
+// Both read the category stored ON THE DOCUMENT, which is what the server
+// returns -- not the category on the customer or vendor master. A category
+// edited on the master later does not rewrite a document already filed.
+//
+// The vocabulary is the single GST_CUSTOMER_CATEGORIES list in utils.js: the
+// customer master, the vendor master, the invoice form and the purchase form
+// all populate their selects from it, so there is one set of names here and
+// not two. gstCustomerCategoryLabel() turns a stored value into the label the
+// rest of the app shows, and gstCustomerCategorySpec() carries the GSTR-1
+// table each category feeds.
+
+// A document may carry no category at all: purchases.gst_category and
+// vendors.gst_category are nullable with no default, so everything recorded
+// before the vendor-category migration has NULL. utils.js folds an unknown
+// value into 'regular', which is right for the forms and for GSTR-1 and wrong
+// in a report -- it would move those older purchases into Regular and
+// overstate it. So a blank is named for what it is.
+//
+// The count travels INSIDE the label rather than being left to the Documents
+// column beside it. A reader seeing "Not recorded" immediately wants to know
+// how much is sitting in it -- that is the whole question the bucket raises
+// -- and the chart legend has no column to look across to at all.
+function phCategoryLabel(value, count) {
+  const raw = String(value == null ? '' : value).trim();
+  if (!raw) {
+    const n = Number(count);
+    if (!Number.isFinite(n) || n <= 0) return 'Not recorded';
+    return 'Not recorded (' + n + (n === 1 ? ' document)' : ' documents)');
+  }
+  if (typeof gstCustomerCategoryLabel === 'function') return gstCustomerCategoryLabel(raw);
+  return raw;
+}
+
+function phCategoryTable(value) {
+  const raw = String(value == null ? '' : value).trim();
+  if (!raw) return '\u2014';
+  if (typeof gstCustomerCategorySpec === 'function') {
+    const spec = gstCustomerCategorySpec(raw);
+    if (spec && spec.table) return spec.table;
+  }
+  return '\u2014';
+}
+
+async function phLoadCategory() {
+  if (phRangeInvalid('phCFrom', 'phCTo')) return;
+  const q = phRangeQuery('phCFrom', 'phCTo');
+  q.push('mode=' + encodeURIComponent(phVal('phCMode') || 'sales'));
+  phSet('phCBody', '<tr><td colspan="11" class="table-loading-row"><i class="fas fa-spinner fa-spin table-loading-icon"></i>Loading&hellip;</td></tr>');
+  try {
+    const res = await apiFetch('/reports/category/summary?' + q.join('&'));
+    phState.category.payload = res;
+    phRenderCategory();
+  } catch (e) { handleApiError(e, 'Could not load the category report'); }
+}
+
+function phRenderCategory() {
+  const res = phState.category.payload;
+  if (!res) return;
+  const sales = res.mode === 'sales';
+  // Read from the server's own totals, never re-added from the rows on
+  // screen: the cards and the table then cannot disagree, and a filtered or
+  // paginated view cannot quietly change a total.
+  const t = res.totals || {};
+
+  phSet('phCTotals',
+    '<div class="stat-card border-blue"><div class="stat-icon blue"><i class="fas fa-file-invoice"></i></div>'
+    + '<div class="stat-info"><div class="stat-label">Documents</div><div class="stat-value">'
+    + (t.document_count || 0) + '</div></div></div>'
+    + '<div class="stat-card border-purple"><div class="stat-icon purple"><i class="fas fa-layer-group"></i></div>'
+    + '<div class="stat-info"><div class="stat-label">Categories used</div><div class="stat-value">'
+    + (t.category_count || 0) + '</div></div></div>'
+    + '<div class="stat-card border-green"><div class="stat-icon green"><i class="fas fa-indian-rupee-sign"></i></div>'
+    + '<div class="stat-info"><div class="stat-label">Total ' + (sales ? 'Sales' : 'Purchases')
+    + '</div><div class="stat-value">' + phMoney(t.total_billed) + '</div></div></div>'
+    + '<div class="stat-card border-teal"><div class="stat-icon teal"><i class="fas fa-hand-holding-dollar"></i></div>'
+    + '<div class="stat-info"><div class="stat-label">' + (sales ? 'Received' : 'Paid')
+    + '</div><div class="stat-value">' + phMoney(t.total_paid) + '</div></div></div>'
+    + '<div class="stat-card border-orange"><div class="stat-icon orange"><i class="fas fa-hourglass-half"></i></div>'
+    + '<div class="stat-info"><div class="stat-label">Outstanding</div><div class="stat-value">'
+    + phMoney(t.outstanding) + '</div></div></div>');
+
+  const led = res.ledger || {};
+  phSet('phCLedger', led.paid_matches_ledger
+    ? '<div class="banner-success"><i class="fas fa-check-circle"></i><div class="banner-text">'
+      + (sales ? 'Received' : 'Paid') + ' ' + phMoney(t.total_paid)
+      + ' matches the payments ledger exactly (' + (led.payment_count || 0) + ' payment'
+      + ((led.payment_count === 1) ? '' : 's') + ' recorded).</div></div>'
+    : '<div class="banner-warning"><i class="fas fa-triangle-exclamation"></i><div class="banner-text">'
+      + 'The document headers total ' + phMoney(t.total_paid) + ' but the payments ledger totals '
+      + phMoney(led.ledger_paid) + ' &mdash; a difference of '
+      + phMoney((led.difference_paise || 0) / 100)
+      + '. The headers are shown above. Please report this.</div></div>');
+
+  const rows = res.rows || [];
+  const grand = Number(t.total_billed) || 0;
+  phSet('phCTableHead', sales ? 'GSTR-1 table' : 'GSTR-2 / ITC');
+  phSet('phCBody', rows.length
+    ? rows.map((r, i) => {
+      const total = Number(r.total_billed) || 0;
+      const share = grand > 0 ? (total / grand) * 100 : 0;
+      const blank = !String(r.category || '').trim();
+      return '<tr' + (blank ? ' class="row-subtle"' : '') + '>'
+        + '<td>' + (i + 1) + '</td>'
+        + '<td class="fw-600">' + phEsc(phCategoryLabel(r.category, r.document_count)) + '</td>'
+        + '<td>' + phEsc(sales ? phCategoryTable(r.category) : '\u2014') + '</td>'
+        + '<td class="text-right">' + (r.document_count || 0)
+        + (sales && (r.b2b_count || r.b2c_count)
+          ? ' <span class="text-muted-sm">(' + (r.b2b_count || 0) + ' B2B / ' + (r.b2c_count || 0) + ' B2C)</span>'
+          : '')
+        + '</td>'
+        + '<td class="text-right">' + phMoney(r.total_taxable) + '</td>'
+        + '<td class="text-right">' + phMoney(r.total_gst) + '</td>'
+        + '<td class="text-right">'
+        + phMoney((Number(r.total_transport_charge) || 0) + (Number(r.total_transport_gst) || 0))
+        + '</td>'
+        + '<td class="text-right fw-700 text-primary-dark">' + phMoney(r.total_billed) + '</td>'
+        + '<td class="text-right">' + phMoney(r.total_paid) + '</td>'
+        + '<td class="text-right">' + phMoney(r.outstanding) + '</td>'
+        + '<td class="text-right">' + share.toFixed(1) + '%</td>'
+        + '</tr>';
+    }).join('')
+    : '<tr><td colspan="11" class="empty-state"><i class="fas fa-layer-group table-loading-icon"></i>'
+      + 'Nothing in this range.</td></tr>');
+
+  // The footer is the server's totals, so the column visibly adds up to the
+  // card above it.
+  phSet('phCFoot', rows.length
+    ? '<tr class="row-group-start"><td colspan="4" class="fw-700">Total</td>'
+      + '<td class="text-right fw-700">' + phMoney(t.total_taxable) + '</td>'
+      + '<td class="text-right fw-700">' + phMoney(t.total_gst) + '</td>'
+      + '<td class="text-right fw-700">'
+      + phMoney((Number(t.total_transport_charge) || 0) + (Number(t.total_transport_gst) || 0))
+      + '</td>'
+      + '<td class="text-right fw-700 text-primary-dark">' + phMoney(t.total_billed) + '</td>'
+      + '<td class="text-right fw-700">' + phMoney(t.total_paid) + '</td>'
+      + '<td class="text-right fw-700">' + phMoney(t.outstanding) + '</td>'
+      + '<td class="text-right fw-700">100.0%</td></tr>'
+    : '');
+
+  phDrawCategoryChart();
+}
+
+function phDrawCategoryChart() {
+  const res = phState.category.payload;
+  const canvas = document.getElementById('phCChart');
+  if (!canvas || typeof Chart === 'undefined' || !res) return;
+  if (phState.category.chart) { phState.category.chart.destroy(); phState.category.chart = null; }
+
+  const rows = res.rows || [];
+  // A doughnut, not a bar: the question a category report answers is what
+  // share each kind of party is, and the categories are a small fixed set.
+  phState.category.chart = new Chart(canvas.getContext('2d'), {
+    type: 'doughnut',
+    data: {
+      labels: rows.map((r) => phCategoryLabel(r.category, r.document_count)),
+      datasets: [{
+        data: rows.map((r) => Number(r.total_billed) || 0),
+        backgroundColor: [
+          'rgba(37, 99, 235, 0.75)', 'rgba(16, 185, 129, 0.75)', 'rgba(139, 92, 246, 0.75)',
+          'rgba(245, 158, 11, 0.75)', 'rgba(239, 68, 68, 0.75)', 'rgba(20, 184, 166, 0.75)',
+          'rgba(99, 102, 241, 0.75)', 'rgba(236, 72, 153, 0.75)', 'rgba(132, 204, 22, 0.75)',
+          'rgba(148, 163, 184, 0.75)', 'rgba(120, 113, 108, 0.75)'
+        ],
+        borderColor: '#fff',
+        borderWidth: 2
+      }]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { position: 'right' },
+        tooltip: {
+          callbacks: {
+            label: (c) => ' ' + c.label + ': \u20b9' + Number(c.parsed).toLocaleString('en-IN')
+          }
         }
       }
     }
