@@ -24,7 +24,7 @@
   <script src="client/js/pages/invoice-items.js?v=51"></script>
   <script src="client/js/pages/invoice-pdf.js?v=52"></script>
   <script src="client/js/pages/payments.js?v=33"></script>
-  <script src="client/js/pages/invoice-list.js?v=36"></script>
+  <script src="client/js/pages/invoice-list.js?v=37"></script>
   <script src="client/js/pages/invoice-series-migration.js?v=29"></script>
 </head>
 <body>
@@ -257,6 +257,13 @@ document.addEventListener('DOMContentLoaded', () => {
       <div class="calc-box mb-16">
         <div class="calc-row"><span class="label">Invoice Total</span><span class="value" id="mpInvoiceTotal">&#8377;0.00</span></div>
         <div class="calc-row"><span class="label">Received So Far</span><span class="value" id="mpReceivedSoFar">&#8377;0.00</span></div>
+        <!-- A customer's cheque that has not cleared is shown on its own
+             line. It is not in Received So Far (it is not money yet) and not
+             in Outstanding either (the customer has already handed it over),
+             so folding it into either figure would be wrong in one direction
+             or the other. The row is hidden when nothing is pending, so an
+             ordinary invoice shows the two figures it always showed. -->
+        <div class="calc-row mp-pending-wrap d-none" id="mpPendingWrap"><span class="label">Cheques Pending</span><span class="value" id="mpPendingCheques">&#8377;0.00</span></div>
         <div class="calc-row total"><span class="label">Outstanding Balance</span><span class="value" id="mpOutstanding">&#8377;0.00</span></div>
       </div>
 

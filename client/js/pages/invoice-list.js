@@ -491,26 +491,136 @@ async function refreshPaymentModal() {
   // invoice and invite the user to record a payment twice, so it does not
   // open at all — handleApiError() has already said why.
   if (!history) { closeMarkPaymentModal?.(); return; }
-  const receivedSoFar = round2(history.reduce((s, p) => s + (+p.amount || 0), 0));
+  // Cleared money only, the same rule the server applies when it sets
+  // amount_paid - see COUNTS_AS_PAID in server/src/utils/chequeStatus.js.
+  // Summing every row here showed an invoice as fully received on the
+  // strength of a cheque that had not cleared, which contradicted the
+  // invoice's own PARTIAL badge on the same screen, and counted a BOUNCED
+  // cheque as money too.
+  const receivedSoFar = round2(history.filter(paymentCountsAsPaid)
+    .reduce((s, p) => s + (+p.amount || 0), 0));
+  // Handed over and not yet cleared: not money, but no longer owed in the
+  // ordinary sense, so it is shown separately rather than folded into
+  // either figure.
+  const pendingCheques = round2(history
+    .filter(p => p.method === 'cheque' && chequeStatusKey(p.cheque_status) === 'pending')
+    .reduce((s, p) => s + (+p.amount || 0), 0));
   const outstanding = round2(Math.max(0, (rec.total_amount || 0) - receivedSoFar));
 
   document.getElementById('mpInvoiceTotal').textContent = '₹' + formatNum(rec.total_amount);
   document.getElementById('mpReceivedSoFar').textContent = '₹' + formatNum(receivedSoFar);
   document.getElementById('mpOutstanding').textContent = '₹' + formatNum(outstanding);
+  const pendEl = document.getElementById('mpPendingCheques');
+  if (pendEl) pendEl.textContent = '₹' + formatNum(pendingCheques);
+  const pendWrap = document.getElementById('mpPendingWrap');
+  if (pendWrap) pendWrap.classList.toggle('d-none', !(pendingCheques > 0));
 
   const listEl = document.getElementById('mpHistoryList');
   if (listEl) {
+    // Moving a cheque between Pending, Cleared and Bounced is the account
+    // owner's decision, not an employee's: recording a payment says what
+    // the customer did, clearing a cheque says what the bank did. The
+    // server refuses a non-Admin by name; this keeps the control off the
+    // screen so it is not offered and then refused.
+    const mayClear = typeof isAdminUser === 'function' ? isAdminUser() : true;
     listEl.innerHTML = history.length
-      ? history.map(p => `
-        <div class="mini-list-row">
-          <span>${formatDate(p.payment_date)} &middot; ${PAYMENT_METHOD_LABELS[p.method] || p.method}${p.reference_number ? ' &middot; Ref: ' + escBinHtml(p.reference_number) : ''}${p.note ? ' &middot; ' + escBinHtml(p.note) : ''}</span>
-          <span class="d-flex align-center gap-10">
-            <b>₹${formatNum(p.amount)}</b>
-            <button type="button" class="btn btn-danger btn-sm btn-icon" onclick="removePayment('${p.id}')" title="Remove this payment"><i class="fas fa-times"></i></button>
-          </span>
-        </div>`).join('')
+      ? history.map(p => renderMpHistoryRow(p, mayClear)).join('')
       : '<p class="text-muted-sm">No payments recorded yet.</p>';
   }
+}
+
+function mpBankAccountById(id) {
+  if (!id) return null;
+  return (mpBankAccounts || []).find((a) => a.id === id) || null;
+}
+
+// One row of the payment history.
+//
+// A cheque row carries its number, the date written on it, the account it
+// was deposited into and its status, because that IS the cheque register -
+// a row reading only "Cheque ₹50,000" cannot be told apart from money
+// already in the bank.
+//
+// A cheque recorded before cheque tracking existed has no number, date or
+// status. It renders as it always did, reading as Cleared, and nothing
+// about it is invented to fill the gaps.
+function renderMpHistoryRow(p, mayClear) {
+  const isCheque = p.method === 'cheque';
+  const status = chequeStatusKey(p.cheque_status);
+  const bits = [
+    formatDate(p.payment_date),
+    PAYMENT_METHOD_LABELS[p.method] || p.method
+  ];
+  if (p.bank_account_id) {
+    bits.push(escBinHtml(bankAccountLabel(mpBankAccountById(p.bank_account_id)) || 'Bank account'));
+  }
+  if (isCheque && p.cheque_number) bits.push('Cheque no. ' + escBinHtml(p.cheque_number));
+  if (isCheque && p.cheque_date) bits.push('dated ' + formatDate(p.cheque_date));
+  if (p.reference_number) bits.push('Ref: ' + escBinHtml(p.reference_number));
+  if (p.note) bits.push(escBinHtml(p.note));
+
+  // Offered only where the transition is allowed, so the dialog cannot ask
+  // for one the server will refuse. Pending may clear or bounce; a cleared
+  // cheque may still be returned by the bank; a bounced one is final and
+  // is re-presented as a new entry.
+  const actions = [];
+  if (isCheque && mayClear) {
+    if (status === 'pending') {
+      actions.push('<button type="button" class="btn btn-success btn-sm inv-cheque-clear"'
+        + ' onclick="markInvoiceChequeStatus(\'' + p.id + '\', \'cleared\')"'
+        + ' title="The bank has credited this cheque">Cleared</button>');
+    }
+    if (status === 'pending' || status === 'cleared') {
+      actions.push('<button type="button" class="btn btn-warning btn-sm inv-cheque-bounce"'
+        + ' onclick="markInvoiceChequeStatus(\'' + p.id + '\', \'bounced\')"'
+        + ' title="The cheque was returned unpaid">Bounced</button>');
+    }
+  }
+  actions.push('<button type="button" class="btn btn-danger btn-sm btn-icon inv-pay-remove"'
+    + ' onclick="removePayment(\'' + p.id + '\')"'
+    + ' title="Remove this payment"><i class="fas fa-times"></i></button>');
+
+  // A pending or bounced cheque is greyed in the amount column: the figure
+  // is real, the money is not here.
+  const amountClass = isCheque && status !== 'cleared' ? ' class="text-muted-sm"' : '';
+  return `
+        <div class="mini-list-row${isCheque ? ' inv-pay-cheque-row' : ''}">
+          <span>${bits.join(' &middot; ')}${isCheque
+            ? ' <span class="badge ' + chequeStatusBadge(status) + ' inv-cheque-status">'
+              + chequeStatusLabel(status) + '</span>'
+            : ''}</span>
+          <span class="d-flex align-center gap-10">
+            <b${amountClass}>₹${formatNum(p.amount)}</b>
+            ${actions.join('')}
+          </span>
+        </div>`;
+}
+
+// Clear or bounce a customer's cheque. Admin only - the buttons are not
+// drawn for anyone else, and the server refuses the call regardless.
+//
+// A bounce takes money off the invoice, so it is confirmed first: the
+// invoice goes back to partial or unpaid and the customer owes it again,
+// which is not something to do on a mis-click.
+//
+// setChequeStatus RETURNS a refusal rather than throwing one, so the result
+// is checked; a bare await would report every refused move as a success.
+async function markInvoiceChequeStatus(paymentId, status) {
+  if (!mpTarget) return;
+  const target = mpTarget;
+  if (status === 'bounced') {
+    const ok = await showConfirm('Mark this cheque bounced? The invoice will go back to '
+      + 'showing the amount as outstanding.');
+    if (!ok) return;
+  }
+  const result = await setChequeStatus(target.type, target.id, paymentId, status);
+  if (!result.ok) { handleApiError(result.error, 'Could not update the cheque'); return; }
+  showToast(result.changed === false
+    ? 'That cheque is already ' + status + '.'
+    : 'Cheque marked ' + status + '.', 'success');
+  const user = await getCurrentUser();
+  if (user) await loadInvoiceList(user.id);
+  await refreshPaymentModal();
 }
 
 function escBinHtml(v) { return (v || '').toString().replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;'); }

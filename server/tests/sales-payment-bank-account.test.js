@@ -175,3 +175,123 @@ test('SPB12 the mirrors cannot disagree with the pages', () => {
   assert.strictEqual(rd('server', 'public', 'client', 'js', 'pages', 'invoice-list.js'), LIST_JS);
   assert.strictEqual(rd('server', 'public', 'client', 'js', 'pages', 'payments.js'), PAYJS);
 });
+
+// ══════════════════════════════════════════════════════════════════════
+//  The customer's cheque AFTER it is recorded
+// ══════════════════════════════════════════════════════════════════════
+//
+// Recording a cheque was only half of it. The sales list could take one —
+// account, number and date — and then said nothing more about it: no
+// status, no way to clear or bounce it, and, worst of the three, it summed
+// every payment row into "Received So Far" regardless of status.
+//
+// That last one was a real contradiction on one screen. A customer's
+// ₹50,000 cheque dated next month made the dialog read "Received ₹50,000 ·
+// Outstanding ₹0" while the invoice's own badge beside it read PARTIAL,
+// because the server excludes uncleared cheques from amount_paid. A
+// bounced cheque counted as money too.
+//
+// The purchase list already did all three correctly. These hold the sales
+// list to the same rule, which is the SERVER's rule, so the two cannot
+// disagree about what has been received.
+
+test('SPB13 Received So Far counts cleared money only, as the server does', () => {
+  const fn = /async function refreshPaymentModal\(\)[\s\S]*?\n}/.exec(LIST_JS);
+  assert.ok(fn, 'refreshPaymentModal not found');
+  assert.match(fn[0], /history\.filter\(paymentCountsAsPaid\)/,
+    'the received total must exclude a cheque that has not cleared');
+  // The naive sum is what was wrong; it must be gone, not merely shadowed.
+  assert.strictEqual(
+    /const receivedSoFar = round2\(history\.reduce\(/.test(LIST_JS), false,
+    'summing every payment row is the bug this replaced');
+  // paymentCountsAsPaid is the one definition, shared with the server's
+  // COUNTS_AS_PAID. A local re-implementation would be a second answer.
+  assert.match(PAYJS, /function paymentCountsAsPaid\(p\)/);
+  assert.ok(!/method !== 'cheque' \|\| chequeStatusKey/.test(LIST_JS),
+    'the sales list must not re-implement the rule');
+});
+
+test('SPB14 a cheque not yet cleared is shown on its own line, in neither total', () => {
+  // Not in Received (it is not money) and not in Outstanding (the customer
+  // has handed it over), so it gets a line of its own.
+  assert.match(LIST_HTML, /id="mpPendingWrap"/);
+  assert.match(LIST_HTML, /id="mpPendingCheques"/);
+  // Either attribute order; what matters is that it starts hidden, so a
+  // page whose script fails shows the two figures it always showed.
+  assert.ok(/id="mpPendingWrap"[^>]*class="[^"]*\bd-none\b/.test(LIST_HTML)
+         || /class="[^"]*\bd-none\b[^"]*"[^>]*id="mpPendingWrap"/.test(LIST_HTML),
+    'the pending row must start hidden');
+  const fn = /async function refreshPaymentModal\(\)[\s\S]*?\n}/.exec(LIST_JS)[0];
+  assert.match(fn, /chequeStatusKey\(p\.cheque_status\) === 'pending'/,
+    'the pending figure counts pending cheques');
+  assert.match(fn, /pendWrap\.classList\.toggle\('d-none', !\(pendingCheques > 0\)\)/,
+    'the row stays hidden when nothing is pending, so an ordinary invoice is unchanged');
+  // Outstanding is still measured against cleared money, or the two new
+  // figures would double-count.
+  assert.match(fn, /rec\.total_amount \|\| 0\) - receivedSoFar/);
+});
+
+test('SPB15 a cheque row names its number, date, account and status', () => {
+  const row = /function renderMpHistoryRow\([\s\S]*?\n}/.exec(LIST_JS);
+  assert.ok(row, 'renderMpHistoryRow not found');
+  assert.match(row[0], /Cheque no\. ' \+ escBinHtml\(p\.cheque_number\)/);
+  assert.match(row[0], /dated ' \+ formatDate\(p\.cheque_date\)/);
+  assert.match(row[0], /bankAccountLabel\(mpBankAccountById\(p\.bank_account_id\)\)/);
+  assert.match(row[0], /chequeStatusBadge\(status\)/);
+  assert.match(row[0], /chequeStatusLabel\(status\)/);
+  // Free text through the escaper, every time: a cheque number and a note
+  // are both typed by hand.
+  assert.ok(!/\$\{p\.cheque_number\}|\$\{p\.note\}|\$\{p\.reference_number\}/.test(row[0]),
+    'no raw interpolation of anything the user typed');
+});
+
+test('SPB16 Cleared and Bounced follow the server transitions, and are Admin only', () => {
+  const row = /function renderMpHistoryRow\([\s\S]*?\n}/.exec(LIST_JS)[0];
+  assert.match(row, /if \(isCheque && mayClear\)/, 'offered only on a cheque, only to an owner');
+  assert.match(row, /if \(status === 'pending'\) \{[\s\S]{0,260}cleared/,
+    'only a pending cheque may be cleared');
+  assert.match(row, /if \(status === 'pending' \|\| status === 'cleared'\)/,
+    'a bounced cheque is terminal and offered nothing');
+  const refresh = /async function refreshPaymentModal\(\)[\s\S]*?\n}/.exec(LIST_JS)[0];
+  assert.match(refresh, /const mayClear = typeof isAdminUser === 'function' \? isAdminUser\(\) : true/);
+
+  const mark = /async function markInvoiceChequeStatus\([\s\S]*?\n}/.exec(LIST_JS);
+  assert.ok(mark, 'markInvoiceChequeStatus not found');
+  // setChequeStatus RETURNS a refusal; a bare await would call every
+  // refused move a success.
+  assert.match(mark[0], /if \(!result\.ok\)/, 'the result is checked');
+  assert.ok(!/try\s*\{/.test(mark[0]), 'it does not throw, so there is nothing to catch');
+  // A bounce takes money back off the invoice: confirmed, not a mis-click.
+  assert.match(mark[0], /if \(status === 'bounced'\)[\s\S]{0,220}showConfirm/);
+  // And the list behind the dialog is reloaded, or the badge would still
+  // show the old status.
+  assert.match(mark[0], /await loadInvoiceList\(user\.id\)/);
+  assert.match(mark[0], /await refreshPaymentModal\(\)/);
+  // The type comes from the invoice being worked on - b2b and b2c are
+  // different tables and a hardcoded one would update the wrong ledger.
+  assert.match(mark[0], /setChequeStatus\(target\.type, target\.id, paymentId, status\)/);
+});
+
+test('SPB17 the sales list and the purchase list apply one rule, not two', () => {
+  const PURCH_JS = rd('client', 'js', 'pages', 'purchase-list.js');
+  for (const [name, src] of [['sales', LIST_JS], ['purchase', PURCH_JS]]) {
+    assert.match(src, /filter\(paymentCountsAsPaid\)/, name + ' must count cleared money only');
+    assert.match(src, /chequeStatusKey\(p\.cheque_status\) === 'pending'/,
+      name + ' must show what is pending');
+    assert.match(src, /setChequeStatus\(/, name + ' must be able to move a cheque');
+  }
+  // Both get the badge from the shared library rather than naming colours.
+  assert.ok(!/badge-orange|badge-green|badge-red/.test(
+    /function renderMpHistoryRow\([\s\S]*?\n}/.exec(LIST_JS)[0]),
+    'the sales row must not hardcode a status colour');
+});
+
+test('SPB18 the cache key moved, root and mirror', () => {
+  for (const [where, html] of [['invoice-list.html', LIST_HTML],
+    ['the mirror', rd('server', 'public', 'invoice-list.html')]]) {
+    assert.ok(html.includes('client/js/pages/invoice-list.js?v=37'),
+      where + ' must serve invoice-list.js at v=37');
+  }
+  assert.strictEqual(LIST_JS, rd('server', 'public', 'client', 'js', 'pages', 'invoice-list.js'),
+    'the mirrored script must be byte identical');
+});
