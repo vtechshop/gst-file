@@ -23,8 +23,8 @@
   <script src="client/js/pages/products.js?v=31"></script>
   <script src="client/js/pages/invoice-items.js?v=51"></script>
   <script src="client/js/pages/invoice-pdf.js?v=52"></script>
-  <script src="client/js/pages/payments.js?v=31"></script>
-  <script src="client/js/pages/invoice-list.js?v=34"></script>
+  <script src="client/js/pages/payments.js?v=32"></script>
+  <script src="client/js/pages/invoice-list.js?v=35"></script>
   <script src="client/js/pages/invoice-series-migration.js?v=29"></script>
 </head>
 <body>
@@ -267,7 +267,7 @@ document.addEventListener('DOMContentLoaded', () => {
         </div>
         <div class="form-group">
           <label for="mpMethod">Payment Method</label>
-          <select id="mpMethod" class="form-control">
+          <select id="mpMethod" class="form-control" onchange="onMpMethodChange()">
             <option value="cash">Cash</option>
             <option value="upi">UPI</option>
             <option value="bank_transfer">Bank Transfer</option>
@@ -275,6 +275,25 @@ document.addEventListener('DOMContentLoaded', () => {
             <option value="card">Card</option>
             <option value="other">Other</option>
           </select>
+        </div>
+        <!-- Which of OUR accounts the money arrived in. Required for a bank
+             transfer and for a cheque (the account it is deposited into):
+             the server refuses either without one. -->
+        <div class="form-group">
+          <div class="d-flex align-center gap-10">
+            <label for="mpBank">Received In</label>
+            <a href="javascript:void(0)" class="fs-11 text-muted-sm d-none" id="mpManageBankLink"
+               onclick="openMpBankQuickAdd()"><i class="fas fa-cog"></i> Manage Bank Accounts</a>
+          </div>
+          <select id="mpBank" class="form-control"></select>
+        </div>
+        <!-- Both parts required for a cheque: one that cannot be identified
+             by number and date cannot be matched when it clears, or chased
+             when it does not. -->
+        <div class="form-group" id="mpChequeGroup">
+          <label for="mpChequeNumber">Cheque No. / Date</label>
+          <input type="text" id="mpChequeNumber" class="form-control mb-6" placeholder="Cheque no." disabled>
+          <input type="date" id="mpChequeDate" class="form-control" disabled>
         </div>
         <div class="form-group">
           <label for="mpDate">Date</label>

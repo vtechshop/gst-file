@@ -463,8 +463,12 @@ async function openMarkPaymentModal(type, id) {
   setInvListValue('mpDate', toISO(new Date()));
   setInvListValue('mpReference', '');
   setInvListValue('mpNote', '');
+  setInvListValue('mpChequeNumber', '');
+  setInvListValue('mpChequeDate', '');
   setPaymentModalError();
   document.getElementById('markPaymentModal')?.classList.add('open');
+  await loadMpBankAccounts();
+  onMpMethodChange();
   await refreshPaymentModal();
 }
 
@@ -524,7 +528,37 @@ async function submitReceivePayment() {
   // Held before the modal closes below, which clears mpTarget.
   const target = mpTarget;
 
-  const result = await recordPayment(target.type, target.id, user.id, { amount, method, date, referenceNumber, note });
+  // A bank transfer and a cheque MUST name one of our accounts, and a
+  // cheque must carry its number and date. The server refuses otherwise —
+  // which, before these fields existed here, is how a customer's transfer
+  // could not be recorded at all.
+  const bankAccountId = method === 'cash'
+    ? null : (document.getElementById('mpBank')?.value || null);
+  const chequeNumber = method === 'cheque'
+    ? (document.getElementById('mpChequeNumber')?.value || '').trim() : null;
+  const chequeDate = method === 'cheque'
+    ? (document.getElementById('mpChequeDate')?.value || '') : null;
+
+  // Shaped like a rejected request even though it never leaves the browser,
+  // the convention recordPayment() already uses — setPaymentModalError()
+  // renders nothing at all when handed a null error.
+  const localError = (message) => ({ message, status: 400, expose: true, code: 'invalid_payment' });
+  if ((method === 'bank_transfer' || method === 'cheque') && !bankAccountId) {
+    setPaymentModalError(localError(method === 'cheque'
+      ? 'Choose which bank account the cheque is being deposited into.'
+      : 'Choose which bank account the money was received in.'), 'Could not record the payment');
+    return;
+  }
+  if (method === 'cheque' && (!chequeNumber || !chequeDate)) {
+    setPaymentModalError(localError('A cheque needs both its number and its date.'),
+      'Could not record the payment');
+    return;
+  }
+
+  const result = await recordPayment(target.type, target.id, user.id, {
+    amount, method, date, referenceNumber, note,
+    bankAccountId, chequeNumber, chequeDate
+  });
   // A failure leaves the modal exactly as it is — the amount the user typed
   // is still there to correct and retry — with the reason shown against the
   // button rather than only in a toast that fades.
@@ -625,4 +659,55 @@ function renderInvListPagination() {
 function viewInvoiceWarranties(invoiceNumber) {
   window.location.href = 'warranty-list.html'
     + (invoiceNumber ? '?invoice=' + encodeURIComponent(invoiceNumber) : '');
+}
+
+// ══════════════════════════════════════════════════════════════════════
+//  Which of OUR accounts the money arrived in
+// ══════════════════════════════════════════════════════════════════════
+//
+// A bank transfer and a cheque must name one, or the server refuses the
+// payment outright — which is exactly what happened on this modal between
+// cheque tracking shipping and these fields existing: the customer had
+// paid and the invoice would not record it.
+let mpBankAccounts = [];
+let mpBankAccountsFailed = false;
+
+async function loadMpBankAccounts() {
+  const list = await loadActiveBankAccounts();
+  mpBankAccountsFailed = (list === null);
+  mpBankAccounts = list || [];
+  fillBankAccountSelect(document.getElementById('mpBank'), mpBankAccounts, mpBankAccountsFailed, '');
+  const link = document.getElementById('mpManageBankLink');
+  if (link) {
+    const isAdmin = typeof isAdminUser === 'function' ? isAdminUser() : true;
+    link.classList.toggle('d-none', !isAdmin);
+  }
+}
+
+// Cash never names an account and the server refuses one on it; the cheque
+// pair opens only for a cheque, which is refused on anything else.
+function onMpMethodChange() {
+  const method = document.getElementById('mpMethod')?.value || 'cash';
+  const bank = document.getElementById('mpBank');
+  const no = document.getElementById('mpChequeNumber');
+  const dt = document.getElementById('mpChequeDate');
+  const isCheque = method === 'cheque';
+  if (bank) {
+    bank.disabled = method === 'cash';
+    if (method === 'cash') bank.value = '';
+  }
+  [no, dt].forEach((el) => {
+    if (!el) return;
+    el.disabled = !isCheque;
+    if (!isCheque) el.value = '';
+  });
+  if (isCheque && dt && !dt.value) dt.value = document.getElementById('mpDate')?.value || '';
+}
+
+function openMpBankQuickAdd() {
+  openBankQuickAdd(async (added) => {
+    await loadMpBankAccounts();
+    const bank = document.getElementById('mpBank');
+    if (added && bank && !bank.value && !bank.disabled) bank.value = added.id;
+  });
 }

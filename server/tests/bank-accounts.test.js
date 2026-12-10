@@ -343,7 +343,7 @@ test('BAS15 every page serves the changed assets at their new keys', () => {
   const expected = {
     'shared/access-modules.js': 3,
     'client/js/core/access.js': 4,
-    'client/js/pages/payments.js': 31,
+    'client/js/pages/payments.js': 32,
     'client/js/pages/purchase-entry.js': 37,
     'client/js/pages/purchase-list.js': 34,
     'client/js/pages/bank-accounts.js': 1,

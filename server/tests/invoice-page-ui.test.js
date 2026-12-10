@@ -72,7 +72,13 @@ const CONTROLS = [
   ['invVehicleType', ''], ['invDispatchFrom', ''], ['invDispatchTo', ''],
   ['invPaymentStatus', 'onchange=onInvPaymentStatusChange()'],
   ['invPaymentAmount', 'oninput=renderInvPaymentPreview()'],
-  ['invPaymentDate', ''], ['invPaymentMode', ''], ['invPaymentReference', ''], ['invPaymentNote', ''],
+  // invPaymentBank / invChequeNumber / invChequeDate: a bank transfer and a
+  // cheque must name one of our accounts or the server refuses the payment,
+  // and a cheque must carry its number and date. See
+  // tests/sales-payment-bank-account.test.js.
+  ['invPaymentDate', ''], ['invPaymentMode', 'onchange=onInvPaymentModeChange()'],
+  ['invPaymentBank', ''], ['invChequeNumber', ''], ['invChequeDate', ''],
+  ['invPaymentReference', ''], ['invPaymentNote', ''],
   ['invPreviewTotal', ''], ['invPreviewReceived', ''], ['invPreviewBalance', ''],
   ['invSaveBtn', 'onclick=saveInvoice()'],
   ['invActionPdf', ''], ['invActionPrint', ''], ['invActionWhatsApp', ''], ['invActionEmail', ''],

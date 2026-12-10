@@ -25,8 +25,8 @@
   <script src="client/js/pages/invoice-items.js?v=51"></script>
   <script src="client/js/pages/serial-entry.js?v=1"></script>
   <script src="client/js/pages/invoice-pdf.js?v=52"></script>
-  <script src="client/js/pages/payments.js?v=31"></script>
-  <script src="client/js/pages/invoice-entry.js?v=43"></script>
+  <script src="client/js/pages/payments.js?v=32"></script>
+  <script src="client/js/pages/invoice-entry.js?v=44"></script>
   <!-- Invoice scanner. Uploads to /api/invoice-scan, which calls Gemini
        with a server-held key; no OCR library is loaded in the browser. -->
   <script src="client/js/pages/invoice-scan.js?v=30"></script>
@@ -577,7 +577,7 @@
                   </div>
                   <div class="form-group">
                     <label for="invPaymentMode">Payment Mode</label>
-                    <select id="invPaymentMode" class="form-control" disabled>
+                    <select id="invPaymentMode" class="form-control" onchange="onInvPaymentModeChange()" disabled>
                       <option value="cash">Cash</option>
                       <option value="upi">UPI</option>
                       <option value="bank_transfer">Bank Transfer</option>
@@ -585,6 +585,26 @@
                       <option value="card">Card</option>
                       <option value="other">Other</option>
                     </select>
+                  </div>
+                  <!-- Which of OUR accounts the money arrived in. Required for a
+                       bank transfer and for a cheque (the account it is deposited
+                       into), because a receipt that cannot name its account cannot
+                       be matched to the statement it turns up on. -->
+                  <div class="form-group">
+                    <div class="d-flex align-center gap-10">
+                      <label for="invPaymentBank">Received In</label>
+                      <a href="javascript:void(0)" class="fs-11 text-muted-sm d-none" id="invManageBankLink"
+                         onclick="openInvBankQuickAdd()"><i class="fas fa-cog"></i> Manage Bank Accounts</a>
+                    </div>
+                    <select id="invPaymentBank" class="form-control" disabled></select>
+                  </div>
+                  <!-- Only for a cheque, where both parts are required: a cheque
+                       that cannot be identified by number and date cannot be matched
+                       to the statement when it clears, or chased when it does not. -->
+                  <div class="form-group" id="invChequeGroup">
+                    <label for="invChequeNumber">Cheque No. / Date</label>
+                    <input type="text" id="invChequeNumber" class="form-control mb-6" placeholder="Cheque no." disabled>
+                    <input type="date" id="invChequeDate" class="form-control" disabled>
                   </div>
                   <div class="form-group">
                     <label for="invPaymentReference">Reference Number <span class="fs-11 text-muted-sm">(Optional)</span></label>

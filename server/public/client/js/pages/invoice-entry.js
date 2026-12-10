@@ -39,6 +39,7 @@ async function initInvoiceEntry() {
   const rcInit = document.getElementById('invReverseCharge');
   if (rcInit) rcInit.checked = !!getCachedProfile()?.reverse_charge_default;
   await loadInvoiceCustomersList(user.id);
+  await loadInvBankAccounts();
   await initInvoiceItems(user.id, 'invoice');
   setInvValue('invDate', toISO(new Date()));
   resetWarrantyFields();
@@ -560,16 +561,21 @@ function onInvPaymentStatusChange() {
   document.getElementById('invPaymentAmountGroup')?.classList.toggle('collapsed', !show);
   document.getElementById('invPaymentDetailGroup')?.classList.toggle('collapsed', !show);
   // Keep collapsed fields out of Tab order, see syncInvoiceTypeUI()
-  ['invPaymentAmount','invPaymentDate','invPaymentMode','invPaymentReference','invPaymentNote'].forEach(id => {
+  ['invPaymentAmount','invPaymentDate','invPaymentMode','invPaymentReference','invPaymentNote',
+   'invPaymentBank','invChequeNumber','invChequeDate'].forEach(id => {
     const el = document.getElementById(id); if (el) el.disabled = !show;
   });
   if (!show) {
-    ['invPaymentAmount','invPaymentReference','invPaymentNote'].forEach(id => setInvValue(id, ''));
+    ['invPaymentAmount','invPaymentReference','invPaymentNote','invChequeNumber','invChequeDate'].forEach(id => setInvValue(id, ''));
     setInvValue('invPaymentDate', '');
     setInvValue('invPaymentMode', 'cash');
+    setInvValue('invPaymentBank', '');
   } else {
     if (!getInvText('invPaymentDate')) setInvValue('invPaymentDate', toISO(new Date()));
   }
+  // Whatever `show` just did, the mode decides which of the three are
+  // actually usable — a cash receipt names no account either way.
+  onInvPaymentModeChange();
   renderInvPaymentPreview();
 }
 
@@ -873,8 +879,10 @@ async function loadInvoiceDuplicateDraft() {
   // any other new invoice (Paid in Full). The source invoice's own
   // payment status is deliberately not carried over.
   setInvValue('invPaymentStatus', 'paid');
-  ['invPaymentAmount','invPaymentDate','invPaymentReference','invPaymentNote'].forEach(id => setInvValue(id, ''));
+  ['invPaymentAmount','invPaymentDate','invPaymentReference','invPaymentNote',
+   'invChequeNumber','invChequeDate'].forEach(id => setInvValue(id, ''));
   setInvValue('invPaymentMode', 'cash');
+  setInvValue('invPaymentBank', '');
   onInvPaymentStatusChange();
   setPaymentSectionMode(true);
 
@@ -983,6 +991,16 @@ async function saveInvoice() {
     return;
   }
   if (!invDate)  { showToast('Please enter the invoice date.', 'error'); return; }
+  // Checked BEFORE the invoice is written. The server refuses a transfer
+  // or cheque that cannot name an account, and finding that out only
+  // afterwards is what left an invoice showing UNPAID against a customer
+  // who had in fact paid.
+  const payFieldError = invPaymentFieldError();
+  if (payFieldError) {
+    showToast(payFieldError, 'error');
+    document.getElementById('invPaymentBank')?.focus();
+    return;
+  }
   // An export billed abroad needs a currency and a rate to convert it;
   // a domestic invoice is never asked for either.
   if (!validateInvoiceCurrency()) return;
@@ -1111,7 +1129,18 @@ async function saveInvoice() {
         const payDate = payStatus === 'paid' ? invDate : (getInvText('invPaymentDate') || invDate);
         const referenceNumber = payStatus === 'paid' ? '' : getInvText('invPaymentReference');
         const note = payStatus === 'paid' ? 'Recorded at invoice creation' : (getInvText('invPaymentNote') || 'Recorded at invoice creation');
-        const payResult = await recordPayment(type, invoiceId, user.id, { amount, method, date: payDate, referenceNumber, note });
+        // A bank transfer and a cheque MUST name one of our accounts, and a
+        // cheque must also carry its number and date — the server refuses
+        // all three otherwise, which is how a receipt silently went
+        // unrecorded before these fields existed on this page.
+        const bankAccountId = (method === 'cash' || payStatus === 'paid')
+          ? null : (document.getElementById('invPaymentBank')?.value || null);
+        const chequeNumber = method === 'cheque' ? getInvText('invChequeNumber') : null;
+        const chequeDate = method === 'cheque' ? getInvText('invChequeDate') : null;
+        const payResult = await recordPayment(type, invoiceId, user.id, {
+          amount, method, date: payDate, referenceNumber, note,
+          bankAccountId, chequeNumber, chequeDate
+        });
         if (!payResult.ok) handleApiError(payResult.error, 'Invoice saved, but the payment could not be recorded');
       }
     }
@@ -1238,8 +1267,10 @@ function clearInvoiceFormFields() {
 
   // Same default as the markup: a new invoice starts at Paid in Full.
   setInvValue('invPaymentStatus', 'paid');
-  ['invPaymentAmount','invPaymentDate','invPaymentReference','invPaymentNote'].forEach(id => setInvValue(id, ''));
+  ['invPaymentAmount','invPaymentDate','invPaymentReference','invPaymentNote',
+   'invChequeNumber','invChequeDate'].forEach(id => setInvValue(id, ''));
   setInvValue('invPaymentMode', 'cash');
+  setInvValue('invPaymentBank', '');
   onInvPaymentStatusChange();
   setPaymentSectionMode(true);
 
@@ -1782,4 +1813,92 @@ function restoreWarrantyFields(rec) {
   // invoice cannot quietly move it.
   warrantyUntilEdited = !!rec?.warranty_until;
   renderWarrantyNote();
+}
+
+// ══════════════════════════════════════════════════════════════════════
+//  Which of OUR accounts the money arrived in
+// ══════════════════════════════════════════════════════════════════════
+//
+// A bank transfer and a cheque must name one, and a cheque must carry its
+// number and date. Before these fields existed on this page the server
+// refused both methods and the invoice saved showing UNPAID while the
+// customer had in fact paid — the receipt was lost, silently, in a toast.
+//
+// On the sales side the account is the one the money was received INTO,
+// and for a cheque the one it was deposited into. Same column as the
+// purchase side, same reconciliation question: which statement does this
+// turn up on?
+let invBankAccounts = [];
+let invBankAccountsFailed = false;
+
+async function loadInvBankAccounts() {
+  const list = await loadActiveBankAccounts();
+  invBankAccountsFailed = (list === null);
+  invBankAccounts = list || [];
+  fillBankAccountSelect(document.getElementById('invPaymentBank'),
+    invBankAccounts, invBankAccountsFailed);
+  // Creating an account is adminOnly on the server, so an employee is not
+  // offered a form whose Save could only 403.
+  const link = document.getElementById('invManageBankLink');
+  if (link) {
+    const isAdmin = typeof isAdminUser === 'function' ? isAdminUser() : true;
+    link.classList.toggle('d-none', !isAdmin);
+  }
+}
+
+// Cash never names an account and the server refuses one on it. The cheque
+// pair opens only for a cheque, because a number or date on anything else
+// is refused too.
+function onInvPaymentModeChange() {
+  const mode = document.getElementById('invPaymentMode');
+  const bank = document.getElementById('invPaymentBank');
+  const no = document.getElementById('invChequeNumber');
+  const dt = document.getElementById('invChequeDate');
+  if (!mode) return;
+  // When the whole block is collapsed the status toggle has already
+  // disabled everything; nothing here may switch it back on.
+  const blockOn = !mode.disabled;
+  const method = mode.value || 'cash';
+  const isCheque = method === 'cheque';
+
+  if (bank) {
+    bank.disabled = !blockOn || method === 'cash';
+    if (method === 'cash') bank.value = '';
+  }
+  [no, dt].forEach((el) => {
+    if (!el) return;
+    el.disabled = !blockOn || !isCheque;
+    if (!isCheque) el.value = '';
+  });
+  if (isCheque && dt && !dt.value) dt.value = getInvText('invPaymentDate') || '';
+}
+
+function openInvBankQuickAdd() {
+  openBankQuickAdd(async (added) => {
+    await loadInvBankAccounts();
+    // Fill the new account in only if nothing was chosen: a convenience,
+    // never a correction of a choice already made.
+    const bank = document.getElementById('invPaymentBank');
+    if (added && bank && !bank.value && !bank.disabled) bank.value = added.id;
+  });
+}
+
+// Checked before the invoice is written, so a receipt that cannot be
+// recorded stops the save instead of being reported after the fact.
+// Returns an error string, or '' when the payment is fine.
+function invPaymentFieldError() {
+  const status = document.getElementById('invPaymentStatus')?.value || 'unpaid';
+  if (status !== 'partial') return '';
+  const method = document.getElementById('invPaymentMode')?.value || 'cash';
+  const bank = document.getElementById('invPaymentBank')?.value || '';
+  if ((method === 'bank_transfer' || method === 'cheque') && !bank) {
+    return method === 'cheque'
+      ? 'Choose which bank account the cheque is being deposited into.'
+      : 'Choose which bank account the money was received in.';
+  }
+  if (method === 'cheque') {
+    if (!getInvText('invChequeNumber')) return 'Enter the cheque number.';
+    if (!getInvText('invChequeDate')) return 'Give the cheque date.';
+  }
+  return '';
 }

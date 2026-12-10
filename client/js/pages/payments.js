@@ -457,3 +457,223 @@ async function recordManyPayments(type, invoiceId, entries, clientToken) {
     return { ok: false, reason: error.message, error };
   }
 }
+
+// ══════════════════════════════════════════════════════════════════════
+//  Bank account picker + quick-add, shared by every payment screen
+// ══════════════════════════════════════════════════════════════════════
+//
+// bank_accounts holds OUR accounts, and bank_account_id on a payment says
+// which of them the money moved through — in either direction. On a
+// purchase that is the account it was paid FROM; on a sales invoice it is
+// the account it was received INTO, and for a cheque a customer hands over
+// it is the account the cheque was deposited into. Same column, same
+// reconciliation question: when this shows up on a statement, which
+// statement is it?
+//
+// The markup is built here rather than copied into each page's HTML, so a
+// screen gets the whole thing by calling openBankQuickAdd().
+const BANK_IFSC_RE = /^[A-Z]{4}0[A-Z0-9]{6}$/;
+
+// Fills any <select> with the active accounts, keeping its current choice
+// if that account is still on offer. Built as DOM nodes, not markup: a
+// nickname is free text and a quote or a < in one would break the control.
+function fillBankAccountSelect(sel, accounts, failed, selectedId) {
+  if (!sel) return;
+  const keep = selectedId !== undefined ? selectedId : sel.value;
+  sel.innerHTML = '';
+  sel.appendChild(new Option(failed ? 'Accounts unavailable' : '— None —', ''));
+  (accounts || []).forEach((a) => sel.appendChild(new Option(bankAccountLabel(a), a.id)));
+  sel.value = Array.from(sel.options).some((o) => o.value === keep) ? keep : '';
+}
+
+let _bankQuickAddOnSaved = null;
+let _bankQuickAddRows = [];
+
+// `onSaved` is called with the newly created account (or null on an edit)
+// once the ledger has it, so the caller can refill its pickers and select
+// what was just added.
+function openBankQuickAdd(onSaved) {
+  const isAdmin = typeof isAdminUser === 'function' ? isAdminUser() : true;
+  if (!isAdmin) {
+    showToast('Only an account owner can add or edit bank accounts.', 'warning');
+    return;
+  }
+  _bankQuickAddOnSaved = onSaved || null;
+  _buildBankQuickAddModal();
+  document.getElementById('bankQuickAddModal')?.classList.add('open');
+  resetBankQuickAddForm();
+  renderBankQuickAddList();
+  document.getElementById('bqNickname')?.focus();
+}
+
+function closeBankQuickAdd() {
+  document.getElementById('bankQuickAddModal')?.classList.remove('open');
+}
+
+function _buildBankQuickAddModal() {
+  if (document.getElementById('bankQuickAddModal')) return;
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-overlay';
+  wrap.id = 'bankQuickAddModal';
+  // No field for a password, PIN, OTP or UPI PIN, and there must never be
+  // one. Recording which account money moved through is bookkeeping;
+  // holding the credentials to move it is not.
+  wrap.innerHTML = `
+  <div class="modal">
+    <div class="modal-header">
+      <span class="modal-title"><i class="fas fa-university"></i> Manage Bank Accounts</span>
+      <button type="button" class="modal-close" onclick="closeBankQuickAdd()" aria-label="Close"><i class="fas fa-times"></i></button>
+    </div>
+    <div class="modal-body">
+      <div id="bqList" class="mb-20"><p class="text-muted-sm">Loading&hellip;</p></div>
+      <div class="section-title mb-14" id="bqFormTitle">Add Bank Account</div>
+      <div class="form-grid cols-2 mb-16">
+        <div class="form-group">
+          <label for="bqNickname">Nickname <span class="text-required">*</span></label>
+          <input type="text" id="bqNickname" class="form-control" placeholder="e.g. SBI Current" autocomplete="off">
+        </div>
+        <div class="form-group">
+          <label for="bqBankName">Bank Name <span class="text-required">*</span></label>
+          <input type="text" id="bqBankName" class="form-control" autocomplete="off">
+        </div>
+        <div class="form-group">
+          <label for="bqHolder">Account Holder <span class="text-required">*</span></label>
+          <input type="text" id="bqHolder" class="form-control" autocomplete="off">
+        </div>
+        <div class="form-group">
+          <label for="bqNumber">Account Number <span class="text-required">*</span></label>
+          <input type="text" id="bqNumber" class="form-control" autocomplete="off">
+        </div>
+        <div class="form-group">
+          <label for="bqIfsc">IFSC <span class="fs-11 text-muted-sm">(Optional)</span></label>
+          <input type="text" id="bqIfsc" class="form-control" oninput="onBankQuickAddIfscInput(this)" autocomplete="off">
+          <p class="fs-11 text-muted-sm" id="bqIfscNote"></p>
+        </div>
+        <div class="form-group">
+          <label for="bqBranch">Branch <span class="fs-11 text-muted-sm">(Optional)</span></label>
+          <input type="text" id="bqBranch" class="form-control" autocomplete="off">
+        </div>
+      </div>
+      <div class="btn-group">
+        <button type="button" class="btn btn-primary" id="bqSaveBtn" onclick="saveBankQuickAdd()"><i class="fas fa-save"></i> Save Account</button>
+        <button type="button" class="btn btn-secondary" onclick="resetBankQuickAddForm()"><i class="fas fa-undo"></i> Clear</button>
+      </div>
+      <p class="text-muted-sm fs-12 mt-12">
+        To deactivate or delete an account, open the full
+        <a href="bank-accounts.html">Bank Accounts</a> page.
+      </p>
+    </div>
+  </div>`;
+  document.body.appendChild(wrap);
+}
+
+async function renderBankQuickAddList() {
+  const list = document.getElementById('bqList');
+  if (!list) return;
+  const rows = await loadAllBankAccounts();
+  if (rows === null) {
+    list.innerHTML = '<p class="text-danger fs-12">Could not load your bank accounts. Check the connection and reopen this window.</p>';
+    _bankQuickAddRows = [];
+    return;
+  }
+  _bankQuickAddRows = rows;
+  if (!rows.length) {
+    list.innerHTML = '<p class="text-muted-sm">No bank accounts yet. Add the first one below — a bank transfer or cheque cannot be recorded without one.</p>';
+    return;
+  }
+  list.innerHTML = rows.map((r) => `
+      <div class="mini-list-row">
+        <span${r.is_active === false ? ' class="text-muted-sm"' : ''}>
+          <b>${escItemHtml(r.nickname)}</b> &middot; ${escItemHtml(r.bank_name)}
+          &middot; ${escItemHtml(maskAccountNumber(r.account_number))}${r.is_active === false ? ' &middot; inactive' : ''}
+        </span>
+        <a href="javascript:void(0)" class="fs-11" onclick="editBankQuickAdd('${escItemHtml(r.id)}')">Edit</a>
+      </div>`).join('');
+}
+
+function onBankQuickAddIfscInput(el) {
+  el.value = el.value.toUpperCase();
+  const note = document.getElementById('bqIfscNote');
+  if (!note) return;
+  const v = el.value.trim();
+  if (!v) { note.textContent = ''; note.className = 'fs-11 text-muted-sm'; return; }
+  const ok = BANK_IFSC_RE.test(v);
+  note.textContent = ok ? '✓ Format looks right' : 'Expected 4 letters, a 0, then 6 more (e.g. SBIN0001234)';
+  note.className = ok ? 'fs-11 text-muted-sm' : 'fs-11 text-danger';
+}
+
+let _bankQuickAddEditId = null;
+
+function editBankQuickAdd(id) {
+  const row = _bankQuickAddRows.find((r) => r.id === id);
+  if (!row) return;
+  _bankQuickAddEditId = id;
+  const set = (k, v) => { const el = document.getElementById(k); if (el) el.value = v || ''; };
+  set('bqNickname', row.nickname); set('bqBankName', row.bank_name);
+  set('bqHolder', row.account_holder); set('bqNumber', row.account_number);
+  set('bqIfsc', row.ifsc); set('bqBranch', row.branch);
+  const t = document.getElementById('bqFormTitle'); if (t) t.textContent = 'Edit Bank Account';
+  const b = document.getElementById('bqSaveBtn'); if (b) b.innerHTML = '<i class="fas fa-save"></i> Update Account';
+  document.getElementById('bqNickname')?.focus();
+}
+
+function resetBankQuickAddForm() {
+  ['bqNickname', 'bqBankName', 'bqHolder', 'bqNumber', 'bqIfsc', 'bqBranch']
+    .forEach((k) => { const el = document.getElementById(k); if (el) el.value = ''; });
+  const note = document.getElementById('bqIfscNote');
+  if (note) { note.textContent = ''; note.className = 'fs-11 text-muted-sm'; }
+  _bankQuickAddEditId = null;
+  const t = document.getElementById('bqFormTitle'); if (t) t.textContent = 'Add Bank Account';
+  const b = document.getElementById('bqSaveBtn'); if (b) b.innerHTML = '<i class="fas fa-save"></i> Save Account';
+}
+
+// Spaces and dashes out, everything else as typed — the same rule
+// bank-accounts.html uses, or the duplicate checks below would not bite on
+// the same account entered with spaces.
+function normaliseBankAccountNumber(v) { return String(v || '').replace(/[\s-]+/g, ''); }
+
+async function saveBankQuickAdd() {
+  const user = await getCurrentUser();
+  if (!user) return;
+  const val = (k) => document.getElementById(k)?.value?.trim() || '';
+  const nickname = val('bqNickname');
+  const bankName = val('bqBankName');
+  const holder = val('bqHolder');
+  const number = normaliseBankAccountNumber(val('bqNumber'));
+  const ifsc = val('bqIfsc').toUpperCase();
+  const branch = val('bqBranch');
+
+  if (!nickname) { showToast('Give the account a nickname — it is what the payment pickers show.', 'error'); document.getElementById('bqNickname')?.focus(); return; }
+  if (!bankName) { showToast('Bank name is required.', 'error'); document.getElementById('bqBankName')?.focus(); return; }
+  if (!holder) { showToast('Account holder is required.', 'error'); document.getElementById('bqHolder')?.focus(); return; }
+  if (!number) { showToast('Account number is required.', 'error'); document.getElementById('bqNumber')?.focus(); return; }
+  if (ifsc && !BANK_IFSC_RE.test(ifsc)) {
+    showToast('That IFSC is not in the expected format — correct it (or clear it) before saving.', 'error');
+    document.getElementById('bqIfsc')?.focus(); return;
+  }
+
+  // The database refuses a duplicate nickname outright. Checking here names
+  // the account it clashes with, which the constraint error cannot.
+  const key = nickname.toLowerCase();
+  const clash = _bankQuickAddRows.find((r) => r.id !== _bankQuickAddEditId && (r.nickname || '').trim().toLowerCase() === key);
+  if (clash) { showToast('You already have an account nicknamed "' + clash.nickname + '". Pick another nickname.', 'warning'); return; }
+  const same = _bankQuickAddRows.find((r) => r.id !== _bankQuickAddEditId && normaliseBankAccountNumber(r.account_number) === number);
+  if (same) { showToast('Account number already saved as "' + same.nickname + '". Edit that one instead of adding it twice.', 'warning'); return; }
+
+  const payload = {
+    user_id: user.id, nickname, bank_name: bankName, account_holder: holder,
+    account_number: number, ifsc, branch
+  };
+  const wasEdit = !!_bankQuickAddEditId;
+  const known = _bankQuickAddRows.map((r) => r.id);
+  let error;
+  if (wasEdit) ({ error } = await _supabase.from('bank_accounts').update(payload).eq('id', _bankQuickAddEditId));
+  else ({ error } = await _supabase.from('bank_accounts').insert({ ...payload, is_active: true }));
+  if (error) { handleApiError(error, 'Could not save the bank account'); return; }
+
+  showToast(wasEdit ? 'Bank account updated!' : 'Bank account saved!');
+  resetBankQuickAddForm();
+  await renderBankQuickAddList();
+  const added = wasEdit ? null : _bankQuickAddRows.find((r) => !known.includes(r.id));
+  if (typeof _bankQuickAddOnSaved === 'function') await _bankQuickAddOnSaved(added);
+}
