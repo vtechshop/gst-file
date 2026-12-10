@@ -43,6 +43,13 @@ async function initInvoiceEntry() {
   await initInvoiceItems(user.id, 'invoice');
   setInvValue('invDate', toISO(new Date()));
   resetWarrantyFields();
+  // The status select opens on "Paid in Full", so the fields that belong
+  // to it have to open with it. Without this the page loaded showing a
+  // status whose Payment Mode, account and cheque fields were collapsed
+  // and disabled, and the only way to reach them was to change the status
+  // to something else and back. An invoice opened for editing hides the
+  // whole block a few lines below, so running it here costs nothing there.
+  onInvPaymentStatusChange();
 
   const params = new URLSearchParams(window.location.search);
   const editType = params.get('type');
@@ -557,16 +564,28 @@ function onTransportToggleChange() {
 // payments happens on Invoice List, see loadInvoiceForEdit() below) ──
 function onInvPaymentStatusChange() {
   const status = document.getElementById('invPaymentStatus')?.value;
-  const show = status === 'partial';
-  document.getElementById('invPaymentAmountGroup')?.classList.toggle('collapsed', !show);
-  document.getElementById('invPaymentDetailGroup')?.classList.toggle('collapsed', !show);
+  // HOW it was paid is asked for whenever anything was paid — in full or
+  // in part. It used to be asked only for a part payment, so "Paid in
+  // Full", which is the default and the commonest case, was recorded as
+  // cash no matter how the customer actually settled it. A full amount
+  // arriving by cheque or transfer could not be entered here at all.
+  const showDetail = status === 'partial' || status === 'paid';
+  // HOW MUCH is still only a question for a part payment: "Paid in Full"
+  // already says the amount, and a second field for it would be a second
+  // source of truth for one number.
+  const showAmount = status === 'partial';
+  document.getElementById('invPaymentAmountGroup')?.classList.toggle('collapsed', !showAmount);
+  document.getElementById('invPaymentDetailGroup')?.classList.toggle('collapsed', !showDetail);
   // Keep collapsed fields out of Tab order, see syncInvoiceTypeUI()
-  ['invPaymentAmount','invPaymentDate','invPaymentMode','invPaymentReference','invPaymentNote',
+  const amountEl = document.getElementById('invPaymentAmount');
+  if (amountEl) amountEl.disabled = !showAmount;
+  ['invPaymentDate','invPaymentMode','invPaymentReference','invPaymentNote',
    'invPaymentBank','invChequeNumber','invChequeDate'].forEach(id => {
-    const el = document.getElementById(id); if (el) el.disabled = !show;
+    const el = document.getElementById(id); if (el) el.disabled = !showDetail;
   });
-  if (!show) {
-    ['invPaymentAmount','invPaymentReference','invPaymentNote','invChequeNumber','invChequeDate'].forEach(id => setInvValue(id, ''));
+  if (!showAmount) setInvValue('invPaymentAmount', '');
+  if (!showDetail) {
+    ['invPaymentReference','invPaymentNote','invChequeNumber','invChequeDate'].forEach(id => setInvValue(id, ''));
     setInvValue('invPaymentDate', '');
     setInvValue('invPaymentMode', 'cash');
     setInvValue('invPaymentBank', '');
@@ -1125,15 +1144,18 @@ async function saveInvoice() {
       const rollups = computeInvoiceRollups();
       const amount = payStatus === 'paid' ? rollups.total_amount : (parseFloat(getInvText('invPaymentAmount')) || 0);
       if (amount > 0) {
-        const method = payStatus === 'paid' ? 'cash' : (document.getElementById('invPaymentMode')?.value || 'cash');
-        const payDate = payStatus === 'paid' ? invDate : (getInvText('invPaymentDate') || invDate);
-        const referenceNumber = payStatus === 'paid' ? '' : getInvText('invPaymentReference');
-        const note = payStatus === 'paid' ? 'Recorded at invoice creation' : (getInvText('invPaymentNote') || 'Recorded at invoice creation');
+        // Read from the form for a full payment as well as a part one.
+        // 'paid' used to hardcode cash here, so an invoice settled by
+        // cheque was filed as cash and the cheque was never tracked.
+        const method = document.getElementById('invPaymentMode')?.value || 'cash';
+        const payDate = getInvText('invPaymentDate') || invDate;
+        const referenceNumber = getInvText('invPaymentReference');
+        const note = getInvText('invPaymentNote') || 'Recorded at invoice creation';
         // A bank transfer and a cheque MUST name one of our accounts, and a
         // cheque must also carry its number and date — the server refuses
         // all three otherwise, which is how a receipt silently went
         // unrecorded before these fields existed on this page.
-        const bankAccountId = (method === 'cash' || payStatus === 'paid')
+        const bankAccountId = method === 'cash'
           ? null : (document.getElementById('invPaymentBank')?.value || null);
         const chequeNumber = method === 'cheque' ? getInvText('invChequeNumber') : null;
         const chequeDate = method === 'cheque' ? getInvText('invChequeDate') : null;
@@ -1882,7 +1904,10 @@ function openInvBankQuickAdd() {
 // Returns an error string, or '' when the payment is fine.
 function invPaymentFieldError() {
   const status = document.getElementById('invPaymentStatus')?.value || 'unpaid';
-  if (status !== 'partial') return '';
+  // Both, now that a full payment names its method too. The server refuses
+  // a transfer or a cheque with no account either way, and it is a better
+  // answer before the invoice is written than after.
+  if (status !== 'partial' && status !== 'paid') return '';
   const method = document.getElementById('invPaymentMode')?.value || 'cash';
   const bank = document.getElementById('invPaymentBank')?.value || '';
   if ((method === 'bank_transfer' || method === 'cheque') && !bank) {

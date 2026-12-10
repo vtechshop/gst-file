@@ -57,8 +57,10 @@ test('SPB3 invoice entry SENDS them — the half that was actually missing', () 
   assert.match(call[0], /bankAccountId/);
   assert.match(call[0], /chequeNumber/);
   assert.match(call[0], /chequeDate/);
-  // Cash must send none, or the server refuses it the other way.
-  assert.match(INV_JS, /const bankAccountId = \(method === 'cash' \|\| payStatus === 'paid'\)\s*\n?\s*\? null/);
+  // Cash must send none, or the server refuses it the other way. The
+  // account now follows the METHOD alone: it used to be skipped for a
+  // full payment too, which is why a full payment could not name one.
+  assert.match(INV_JS, /const bankAccountId = method === 'cash'\s*\n?\s*\? null/);
   assert.match(INV_JS, /const chequeNumber = method === 'cheque' \? getInvText\('invChequeNumber'\) : null/);
 });
 
@@ -75,8 +77,9 @@ test('SPB4 the save is refused BEFORE the invoice is written', () => {
   assert.match(fn, /bank account the cheque is being deposited into/);
   assert.match(fn, /bank account the money was received in/);
   assert.match(fn, /Enter the cheque number/);
-  // Only applies when a partial payment is actually being recorded.
-  assert.match(fn, /if \(status !== 'partial'\) return ''/);
+  // Applies whenever a payment is actually being recorded — in full or in
+  // part. Only an unpaid invoice has nothing to check.
+  assert.match(fn, /if \(status !== 'partial' && status !== 'paid'\) return ''/);
 });
 
 test('SPB5 cash names no account, and the fields follow the method', () => {
@@ -293,5 +296,91 @@ test('SPB18 the cache key moved, root and mirror', () => {
       where + ' must serve invoice-list.js at v=37');
   }
   assert.strictEqual(LIST_JS, rd('server', 'public', 'client', 'js', 'pages', 'invoice-list.js'),
+    'the mirrored script must be byte identical');
+});
+
+// ══════════════════════════════════════════════════════════════════════
+//  "Paid in Full" is a method too
+// ══════════════════════════════════════════════════════════════════════
+//
+// Invoice Entry asked HOW an invoice was paid only when the status was
+// Partially Paid. "Paid in Full" — the default, and the commonest case —
+// hardcoded cash:
+//
+//   const method = payStatus === 'paid' ? 'cash' : (...)
+//
+// So a customer who settled the whole invoice by cheque or bank transfer
+// was filed as having paid cash, the account was never recorded, and the
+// cheque never entered the register at all. Nothing warned anybody,
+// because nothing was refused: cash is a valid payment.
+//
+// Worse, the fields were collapsed on load. initInvoiceEntry never called
+// onInvPaymentStatusChange, so the page opened reading "Paid in Full"
+// with Payment Mode, Received In and the cheque pair collapsed and
+// disabled, and the only way to reach them was to switch the status to
+// something else and back.
+
+test('SPB19 the payment fields open on load, matching the status the page opens on', () => {
+  // The select defaults to Paid in Full in the markup, so whatever that
+  // status implies must be applied before the user touches anything.
+  assert.match(INV_HTML, /<option value="paid" selected>/);
+  const init = /async function initInvoiceEntry\(\)[\s\S]*?\n}/.exec(INV_JS);
+  assert.ok(init, 'initInvoiceEntry not found');
+  assert.match(init[0], /onInvPaymentStatusChange\(\);/,
+    'the status handler must run on load, or the fields stay collapsed under the default status');
+  // Accounts are loaded first, or the picker opens empty.
+  assert.ok(init[0].indexOf('loadInvBankAccounts') < init[0].indexOf('onInvPaymentStatusChange'),
+    'bank accounts must be loaded before the picker is shown');
+});
+
+test('SPB20 a full payment is asked how it was paid, a part payment is also asked how much', () => {
+  const fn = /function onInvPaymentStatusChange\(\)[\s\S]*?\n}/.exec(INV_JS);
+  assert.ok(fn, 'onInvPaymentStatusChange not found');
+  assert.match(fn[0], /const showDetail = status === 'partial' \|\| status === 'paid'/,
+    'the method, account and cheque fields belong to both');
+  assert.match(fn[0], /const showAmount = status === 'partial'/,
+    '"Paid in Full" already says the amount; a second field would be a second source of truth');
+  assert.match(fn[0], /invPaymentDetailGroup'\)\?\.classList\.toggle\('collapsed', !showDetail\)/);
+  assert.match(fn[0], /invPaymentAmountGroup'\)\?\.classList\.toggle\('collapsed', !showAmount\)/);
+  // The old single flag must be gone, not merely shadowed.
+  assert.strictEqual(/const show = status === 'partial';/.test(INV_JS), false,
+    'the one-flag version is the bug this replaced');
+});
+
+test('SPB21 the recorded method is the one chosen, never hardcoded', () => {
+  assert.strictEqual(/payStatus === 'paid' \? 'cash'/.test(INV_JS), false,
+    '"Paid in Full" must not be filed as cash whatever the customer actually did');
+  const save = /if \(wasNewInvoice && !isTypeChange\) \{[\s\S]*?\n  \}/.exec(INV_JS);
+  assert.ok(save, 'the initial-payment block not found');
+  assert.match(save[0], /const method = document\.getElementById\('invPaymentMode'\)\?\.value \|\| 'cash'/);
+  // The account follows the method alone now, not the status.
+  assert.match(save[0], /const bankAccountId = method === 'cash'\s*\n?\s*\? null :/);
+  assert.strictEqual(/method === 'cash' \|\| payStatus === 'paid'/.test(INV_JS), false,
+    'a full payment by transfer or cheque must still carry its account');
+  // And the cheque pair is sent for a cheque, whatever the status.
+  assert.match(save[0], /const chequeNumber = method === 'cheque' \? getInvText\('invChequeNumber'\) : null/);
+  assert.match(save[0], /const chequeDate = method === 'cheque' \? getInvText\('invChequeDate'\) : null/);
+});
+
+test('SPB22 a full payment is validated before the invoice is written', () => {
+  const fn = /function invPaymentFieldError\(\)[\s\S]*?\n}/.exec(INV_JS);
+  assert.ok(fn, 'invPaymentFieldError not found');
+  assert.match(fn[0], /if \(status !== 'partial' && status !== 'paid'\) return ''/,
+    'both statuses are checked, because the server refuses both the same way');
+  assert.match(fn[0], /method === 'bank_transfer' \|\| method === 'cheque'/);
+  assert.match(fn[0], /Enter the cheque number/);
+  assert.match(fn[0], /Give the cheque date/);
+  // Still called before the save, so a refusal does not arrive after the
+  // invoice already exists.
+  assert.match(INV_JS, /const payErr = invPaymentFieldError\(\)|invPaymentFieldError\(\)/);
+});
+
+test('SPB23 the cache key moved with the script, root and mirror', () => {
+  for (const [where, html] of [['invoice.html', INV_HTML],
+    ['the mirror', rd('server', 'public', 'invoice.html')]]) {
+    assert.ok(html.includes('client/js/pages/invoice-entry.js?v=46'),
+      where + ' must serve invoice-entry.js at v=46');
+  }
+  assert.strictEqual(INV_JS, rd('server', 'public', 'client', 'js', 'pages', 'invoice-entry.js'),
     'the mirrored script must be byte identical');
 });
