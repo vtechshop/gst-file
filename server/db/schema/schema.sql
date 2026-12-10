@@ -755,7 +755,11 @@ CREATE TABLE IF NOT EXISTS payments (
   user_id UUID REFERENCES users(id) ON DELETE RESTRICT NOT NULL,
   created_by UUID REFERENCES users(id) ON DELETE SET NULL,
   invoice_id UUID NOT NULL,
-  invoice_type TEXT NOT NULL CHECK (invoice_type IN ('b2b','b2c','purchase')),
+  -- 'purchase_order' is an ADVANCE against an order, not a bill. See
+  -- migration_purchase_order_payments.sql.
+  invoice_type TEXT NOT NULL,
+  CONSTRAINT payments_invoice_type_values
+    CHECK (invoice_type IN ('b2b','b2c','purchase','purchase_order')),
   amount DECIMAL(15,2) NOT NULL,
   method TEXT NOT NULL DEFAULT 'cash' CHECK (method IN ('cash','upi','bank_transfer','cheque','card','other')),
   payment_date DATE NOT NULL DEFAULT CURRENT_DATE,
@@ -1114,6 +1118,17 @@ CREATE TABLE IF NOT EXISTS purchase_orders (
   sgst DECIMAL(15,2) NOT NULL DEFAULT 0,
   cess_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
   total_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+  -- The ADVANCE paid against this order, recomputed from the payments
+  -- ledger by routes/payments.js and never written by hand. Independent of
+  -- .status above, which is the fulfilment lifecycle: an order can be
+  -- FULLY_RECEIVED and unpaid, or DRAFT and paid up front.
+  --
+  -- An advance stays here. It is not carried into the purchase bill that
+  -- /purchase-orders/:id/receive creates, because one order can be
+  -- received in parts and so produce several bills. See
+  -- migration_purchase_order_payments.sql.
+  amount_paid DECIMAL(15,2) NOT NULL DEFAULT 0,
+  payment_status TEXT NOT NULL DEFAULT 'unpaid',
   terms TEXT,
   notes TEXT,
   cancelled_at TIMESTAMPTZ,
@@ -1121,7 +1136,9 @@ CREATE TABLE IF NOT EXISTS purchase_orders (
   cancel_reason TEXT,
   created_by UUID REFERENCES users(id) ON DELETE SET NULL,
   created_at TIMESTAMPTZ DEFAULT NOW(),
-  updated_at TIMESTAMPTZ DEFAULT NOW()
+  updated_at TIMESTAMPTZ DEFAULT NOW(),
+  CONSTRAINT purchase_orders_payment_status_values
+    CHECK (payment_status IN ('unpaid', 'partial', 'paid'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_purchase_orders_user_date ON purchase_orders (user_id, document_date DESC);

@@ -30,7 +30,10 @@
        ink-measuring helpers, reused rather than copied. -->
   <script src="client/js/pages/invoice-pdf.js?v=39"></script>
   <script src="client/js/pages/purchase-order-pdf.js?v=4"></script>
-  <script src="client/js/pages/purchase-order-entry.js?v=1"></script>
+  <!-- The shared payment library: the same recordManyPayments, cheque
+       handling and status labels every other payable document uses. -->
+  <script src="client/js/pages/payments.js?v=31"></script>
+  <script src="client/js/pages/purchase-order-entry.js?v=2"></script>
 </head>
 <body>
 <div class="app-layout">
@@ -231,6 +234,87 @@
           <textarea id="poTerms" class="form-control" rows="6"
                     placeholder="Delivery, inspection, price validity, amendments, acknowledgement&hellip;"></textarea>
           <p class="text-muted-sm mt-8">Defaults to your saved company terms. Edit freely &mdash; what you save here is what prints.</p>
+        </div>
+      </div>
+
+      <!-- Advance paid against this ORDER.
+           Deliberately separate from the purchase bill: one order can be
+           received in parts and so produce several bills, and spreading
+           one advance across them is a rule with a wrong answer. What was
+           paid is shown here; the person settling the bill applies it. -->
+      <div class="card mb-16">
+        <div class="card-header">
+          <span class="card-title"><i class="fas fa-hand-holding-usd"></i> Advance Payment to Vendor</span>
+          <span id="poPayStatusBadge" class="badge badge-red ml-auto">UNPAID</span>
+        </div>
+        <div class="card-body">
+          <div id="poPayUnsaved" class="text-muted-sm mb-12">
+            Save the order first &mdash; an advance has to be recorded against a saved purchase order.
+          </div>
+
+          <div id="poPayLive" class="d-none">
+            <div class="form-grid cols-3 mb-16">
+              <div class="form-group">
+                <label>Order Total</label>
+                <input type="text" class="form-control" id="poPayTotal" readonly>
+              </div>
+              <div class="form-group">
+                <label>Advance Paid</label>
+                <input type="text" class="form-control" id="poPayPaid" readonly>
+              </div>
+              <div class="form-group">
+                <label>Balance on Order</label>
+                <input type="text" class="form-control" id="poPayBalance" readonly>
+              </div>
+            </div>
+
+            <div class="section-title mb-14">Advances Recorded</div>
+            <div id="poPayHistory" class="mb-16"><p class="text-muted-sm">Loading&hellip;</p></div>
+
+            <div class="section-title mb-14">Record an Advance</div>
+            <div class="table-wrapper mb-12">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th style="width:150px">Date</th>
+                    <th style="width:150px">Method</th>
+                    <th>Bank Account</th>
+                    <th style="width:190px">Cheque No. / Date</th>
+                    <th>Reference</th>
+                    <th class="text-right" style="width:150px">Amount (&#8377;)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><input type="date" class="form-control" id="poPayDate"></td>
+                    <td><select class="form-control" id="poPayMethod" onchange="onPoPayMethodChange()"></select></td>
+                    <td><select class="form-control" id="poPayBank"></select></td>
+                    <td>
+                      <input type="text" class="form-control mb-6" id="poPayChequeNo" placeholder="Cheque no." disabled>
+                      <input type="date" class="form-control" id="poPayChequeDate" disabled>
+                    </td>
+                    <td><input type="text" class="form-control" id="poPayReference" placeholder="UTR / cheque no."></td>
+                    <td><input type="number" class="form-control text-right" id="poPayAmount" min="0" step="0.01"></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p class="text-danger fs-12 d-none" id="poPayError" role="alert"></p>
+            <div class="btn-group mb-12">
+              <button type="button" class="btn btn-primary btn-sm" id="poPayRecordBtn" onclick="recordPoAdvance()"><i class="fas fa-plus"></i> Record Advance</button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="payPoFullBalance()"><i class="fas fa-equals"></i> Pay Full Balance</button>
+            </div>
+            <p class="text-muted-sm fs-12">
+              Add or edit accounts on <a href="bank-accounts.html">Bank Accounts</a>.
+              Cash needs no account; a bank transfer or cheque must name one.
+              A cheque is recorded <b>Pending</b> and counts as paid only once it clears.
+            </p>
+            <p class="text-muted-sm fs-12">
+              <i class="fas fa-info-circle"></i>
+              This advance stays on the order. The purchase bill created when you receive
+              the goods opens unpaid &mdash; apply the advance yourself when you settle it.
+            </p>
+          </div>
         </div>
       </div>
 

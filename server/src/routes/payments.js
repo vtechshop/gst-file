@@ -72,10 +72,28 @@ router.use(requireAuth);
 const ownerIdOf = (req) => req.accountOwnerId || req.userId;
 const actorIdOf = (req) => req.actorUserId || req.userId;
 
-const TYPE_TABLE = { b2b: 'b2b_invoices', b2c: 'b2c_invoices', purchase: 'purchases' };
+// Every table here must carry the three columns this router works in:
+// total_amount to measure against, and payment_status/amount_paid to
+// recompute. purchase_orders earns its place by having all three, not by
+// being a special case — an ADVANCE on an order is paid, guarded, cheque-
+// tracked and reversed by exactly the code the other three use.
+//
+// What a purchase_order deliberately does NOT get is a carry-over: an
+// advance stays on the order and is not applied to the purchase bill that
+// /purchase-orders/:id/receive creates, because one order can be received
+// in parts and produce several bills. See migration_purchase_order_payments.sql.
+const TYPE_TABLE = {
+  b2b: 'b2b_invoices',
+  b2c: 'b2c_invoices',
+  purchase: 'purchases',
+  purchase_order: 'purchase_orders'
+};
 function invoiceTable(type) { return TYPE_TABLE[type]; }
 function badType(type) {
-  if (!TYPE_TABLE[type]) { const e = new Error('type must be b2b, b2c, or purchase.'); e.status = 400; e.expose = true; throw e; }
+  if (!TYPE_TABLE[type]) {
+    const e = new Error('type must be ' + Object.keys(TYPE_TABLE).join(', ') + '.');
+    e.status = 400; e.expose = true; throw e;
+  }
 }
 function round2(n) { return Math.round((parseFloat(n) || 0) * 100) / 100; }
 

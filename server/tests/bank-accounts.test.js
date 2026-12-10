@@ -346,7 +346,8 @@ test('BAS15 every page serves the changed assets at their new keys', () => {
     'client/js/pages/payments.js': 31,
     'client/js/pages/purchase-entry.js': 37,
     'client/js/pages/purchase-list.js': 34,
-    'client/js/pages/bank-accounts.js': 1
+    'client/js/pages/bank-accounts.js': 1,
+    'client/js/pages/purchase-order-entry.js': 2
   };
   const seen = {};
   for (const file of HTML_FILES) {
@@ -363,7 +364,9 @@ test('BAS15 every page serves the changed assets at their new keys', () => {
   }
   assert.strictEqual(seen['shared/access-modules.js'], 41, 'every gated page must get the new module map');
   assert.strictEqual(seen['client/js/core/access.js'], 41);
-  assert.strictEqual(seen['client/js/pages/payments.js'], 10);
+  // 11 since purchase-order.html started recording advances through the
+  // same shared library.
+  assert.strictEqual(seen['client/js/pages/payments.js'], 11);
   assert.strictEqual(seen['client/js/pages/bank-accounts.js'], 1);
 });
 
@@ -910,9 +913,11 @@ test('CHQ4 the migration adds no foreign key to users(id)', () => {
   assert.strictEqual(/REFERENCES\s+users/i.test(CHEQUEMIG), false,
     'cheque_status_by must stay a plain UUID');
   assert.match(CHEQUEMIG, /cheque_status_by\s+UUID\s*;/, 'declared with no FK clause');
-  // It is listed last in the manifest, after bank_accounts.
+  // Listed, and after bank_accounts. Deliberately NOT "listed last": that
+  // was true the day this was written and says nothing about correctness,
+  // so every later migration would fail a test about cheques.
   const order = JSON.parse(rd('server', 'db', 'migrations', '_manifest.json')).order;
-  assert.strictEqual(order[order.length - 1], 'migration_cheque_tracking.sql');
+  assert.ok(order.includes('migration_cheque_tracking.sql'), 'listed at all');
   assert.ok(order.indexOf('migration_bank_accounts.sql') < order.indexOf('migration_cheque_tracking.sql'),
     'it depends on payments.bank_account_id, so it cannot come first');
   assert.ok(order.indexOf('migration_receipt_voucher_items.sql') < order.indexOf('migration_bank_accounts.sql'),
