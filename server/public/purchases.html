@@ -21,7 +21,7 @@
   <script src="client/js/pages/payments.js?v=31"></script>
   <script src="client/js/pages/purchase-items.js?v=34"></script>
   <script src="client/js/pages/serial-entry.js?v=1"></script>
-  <script src="client/js/pages/purchase-entry.js?v=36"></script>
+  <script src="client/js/pages/purchase-entry.js?v=37"></script>
   <!-- Bill scanner. Uploads to /api/bill-scan, which calls Gemini with a
        server-held key; no OCR library is loaded in the browser at all. -->
   <script src="client/js/pages/purchase-scan.js?v=30"></script>
@@ -210,7 +210,14 @@
           <div id="purchItemsSection"></div>
 
           <!-- Payment -->
-          <div class="section-title mb-14 mt-20">Payment to Vendor</div>
+          <div class="section-title mb-14 mt-20">Payment to Vendor
+            <!-- Hidden until access.js says this is an owner: creating or editing a
+                 bank account is adminOnly on the server (the settings module owns
+                 /bank_accounts), and an employee with Payments gets GET only. A link
+                 that can only 403 is worse than no link. -->
+            <a href="javascript:void(0)" class="fs-11 text-muted-sm d-none" id="purchManageBankLink"
+               style="margin-left:10px;font-weight:600;" onclick="openPurchBankManager()"><i class="fas fa-cog"></i> Manage Bank Accounts</a>
+          </div>
           <!-- One submission, as many entries as it took. Cash from the
                drawer plus a transfer from each account is ONE act of paying,
                so the rows below are posted together by record-many and the
@@ -244,7 +251,8 @@
             </div>
             <p class="text-danger fs-12 d-none" id="purchPaymentAmountError" role="alert"></p>
             <p class="text-muted-sm fs-12 mb-16" id="purchPaymentBankHint">
-              Add or edit accounts on <a href="bank-accounts.html">Bank Accounts</a>. Cash needs no account; a bank transfer must name one.
+              Add or edit accounts on <a href="bank-accounts.html" onclick="if (typeof openPurchBankManager === 'function') { openPurchBankManager(); return false; }">Bank Accounts</a>.
+              Cash needs no account; a bank transfer must name one.
             </p>
           </div>
           <!-- Live payment preview — identical to Invoice Entry's, driven by the
@@ -329,6 +337,63 @@ document.addEventListener('DOMContentLoaded', initPurchaseEntry);
       </div>
     </div>
   </div>
+
+<!-- Quick Bank Account manager, opened from "Payment to Vendor".
+     Exists so adding the account you are about to pay from does not mean
+     leaving a half-entered purchase to go to bank-accounts.html and losing
+     it. Deliberately add/edit only: deactivating and deleting stay on the
+     full page, because both have consequences for payment history that a
+     quick modal should not invite mid-entry. -->
+<div class="modal-overlay" id="purchBankModal">
+  <div class="modal">
+    <div class="modal-header">
+      <span class="modal-title"><i class="fas fa-university"></i> Manage Bank Accounts</span>
+      <button type="button" class="modal-close" onclick="closePurchBankManager()" aria-label="Close"><i class="fas fa-times"></i></button>
+    </div>
+    <div class="modal-body">
+      <div id="pbList" class="mb-20"><p class="text-muted-sm">Loading&hellip;</p></div>
+      <div class="section-title mb-14" id="pbFormTitle">Add Bank Account</div>
+      <div class="form-grid cols-2 mb-16">
+        <div class="form-group">
+          <label for="pbNickname">Nickname <span class="text-required">*</span></label>
+          <input type="text" id="pbNickname" class="form-control" placeholder="e.g. SBI Current" autocomplete="off">
+        </div>
+        <div class="form-group">
+          <label for="pbBankName">Bank Name <span class="text-required">*</span></label>
+          <input type="text" id="pbBankName" class="form-control" placeholder="e.g. State Bank of India" autocomplete="off">
+        </div>
+        <div class="form-group">
+          <label for="pbHolder">Account Holder <span class="text-required">*</span></label>
+          <input type="text" id="pbHolder" class="form-control" autocomplete="off">
+        </div>
+        <div class="form-group">
+          <label for="pbNumber">Account Number <span class="text-required">*</span></label>
+          <input type="text" id="pbNumber" class="form-control" autocomplete="off">
+        </div>
+        <div class="form-group">
+          <label for="pbIfsc">IFSC <span class="fs-11 text-muted-sm">(Optional)</span></label>
+          <input type="text" id="pbIfsc" class="form-control" oninput="onPurchBankIfscInput(this)" autocomplete="off">
+          <p class="fs-11 text-muted-sm" id="pbIfscNote"></p>
+        </div>
+        <div class="form-group">
+          <label for="pbBranch">Branch <span class="fs-11 text-muted-sm">(Optional)</span></label>
+          <input type="text" id="pbBranch" class="form-control" autocomplete="off">
+        </div>
+      </div>
+      <!-- No field here for a password, PIN, OTP or UPI PIN, and there must
+           never be one. Recording which account money left is bookkeeping;
+           holding the credentials to move it is not. -->
+      <div class="btn-group">
+        <button type="button" class="btn btn-primary" id="pbSaveBtn" onclick="savePurchBankAccount()"><i class="fas fa-save"></i> Save Account</button>
+        <button type="button" class="btn btn-secondary" onclick="resetPurchBankForm()"><i class="fas fa-undo"></i> Clear</button>
+      </div>
+      <p class="text-muted-sm fs-12 mt-12">
+        To deactivate or delete an account, open the full
+        <a href="bank-accounts.html">Bank Accounts</a> page.
+      </p>
+    </div>
+  </div>
+</div>
 
 </body>
 </html>

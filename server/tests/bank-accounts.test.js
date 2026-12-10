@@ -30,6 +30,8 @@ const PAGEJS = rd('client', 'js', 'pages', 'bank-accounts.js');
 const PAYMENTSJS = rd('client', 'js', 'pages', 'payments.js');
 const LISTJS = rd('client', 'js', 'pages', 'purchase-list.js');
 const LISTHTML = rd('purchase-list.html');
+const PURCHHTML = rd('purchases.html');
+const PURCHJS = rd('client', 'js', 'pages', 'purchase-entry.js');
 const MIGRATION = rd('server', 'db', 'migrations', 'migration_bank_accounts.sql');
 const SCHEMA = rd('server', 'db', 'schema', 'schema.sql');
 const GENERIC = rd('server', 'src', 'routes', 'generic.js');
@@ -96,6 +98,10 @@ test('BAS3 nothing anywhere in this feature stores a credential', () => {
     'bank-accounts.html': PAGE,
     'client/js/pages/bank-accounts.js': PAGEJS,
     'migration_bank_accounts.sql': MIGRATION,
+    // The quick-add manager on Purchase Entry is a second place an account
+    // is typed in, so it is a second place this rule could be broken.
+    'purchases.html': PURCHHTML,
+    'client/js/pages/purchase-entry.js': PURCHJS,
     'schema.sql bank_accounts': SCHEMA.slice(schemaTable, SCHEMA.indexOf(');', schemaTable))
   };
   for (const [name, text] of Object.entries(files)) {
@@ -338,7 +344,7 @@ test('BAS15 every page serves the changed assets at their new keys', () => {
     'shared/access-modules.js': 3,
     'client/js/core/access.js': 4,
     'client/js/pages/payments.js': 31,
-    'client/js/pages/purchase-entry.js': 36,
+    'client/js/pages/purchase-entry.js': 37,
     'client/js/pages/purchase-list.js': 34,
     'client/js/pages/bank-accounts.js': 1
   };
@@ -1125,4 +1131,107 @@ test('CHQ15 only an Admin is offered Cleared and Bounced', async () => {
   // But they still read the register, statuses included.
   assert.ok(/PENDING/.test(employee.html) && /CLEARED/.test(employee.html)
     && /BOUNCED/.test(employee.html), 'the history itself is not taken away');
+});
+
+// ══════════════════════════════════════════════════════════════════════
+//  The quick-add manager on Purchase Entry
+// ══════════════════════════════════════════════════════════════════════
+//
+// The Bank Account picker is useless until an account exists, and the only
+// place to create one was bank-accounts.html. Walking someone there in the
+// middle of entering a purchase loses the purchase. So the add/edit form is
+// offered in a modal, from a gear beside "Payment to Vendor" — the same
+// affordance Expenses gives for categories.
+//
+// What these hold: the link is not shown to someone whose Save could only
+// 403, the modal does not quietly become a second place to delete, and a
+// convenience never silently repoints an account somebody already chose.
+
+test('BAS30 the gear is offered beside the payment rows, and opens the manager', () => {
+  assert.ok(/id="purchManageBankLink"/.test(PURCHHTML), 'the link exists');
+  assert.ok(/Manage Bank Accounts/.test(PURCHHTML), 'and says what it does');
+  assert.ok(/onclick="openPurchBankManager\(\)"/.test(PURCHHTML), 'and opens the modal');
+  assert.ok(/id="purchBankModal"/.test(PURCHHTML), 'which is on the page');
+
+  // The old hint used to navigate to bank-accounts.html, which threw away a
+  // half-entered purchase. It opens the modal instead, keeping a real href
+  // so it still works if the script has not loaded.
+  const hint = /id="purchPaymentBankHint"[\s\S]{0,400}?<\/p>/.exec(PURCHHTML);
+  assert.ok(hint, 'the hint is still there');
+  assert.ok(/openPurchBankManager\(\); return false;/.test(hint[0]),
+    'the hint opens the manager rather than navigating away');
+  assert.ok(/href="bank-accounts\.html"/.test(hint[0]),
+    'but keeps a working href for a page whose script failed');
+
+  // Mirror cannot disagree with the page.
+  const mirror = rd('server', 'public', 'purchases.html');
+  assert.ok(mirror.includes('id="purchManageBankLink"'), 'the mirror has it too');
+});
+
+test('BAS31 the gear is hidden from an employee, whose Save could only 403', () => {
+  // /bank_accounts belongs to the adminOnly settings module; an employee
+  // with Payments is granted the read and nothing else. Offering them a
+  // form that cannot save is worse than offering nothing.
+  assert.ok(/id="purchManageBankLink"[^>]*class="[^"]*\bd-none\b/.test(PURCHHTML)
+         || /class="[^"]*\bd-none\b[^"]*"[^>]*id="purchManageBankLink"/.test(PURCHHTML),
+    'it starts hidden, so a page whose script fails shows nothing rather than a dead link');
+  assert.ok(/function initPurchManageBankLink\(\)/.test(PURCHJS));
+  assert.ok(/isAdminUser\(\)/.test(PURCHJS), 'and it asks who this is');
+  assert.ok(/link\.classList\.toggle\('d-none', !isAdmin\)/.test(PURCHJS),
+    'shown only to an owner');
+  // Opening it by any other route is refused too, not just hidden.
+  const open = /function openPurchBankManager\(\)[\s\S]*?\n}/.exec(PURCHJS);
+  assert.ok(open, 'the opener exists');
+  assert.ok(/if \(!isAdmin\)/.test(open[0]) && /return;/.test(open[0]),
+    'the opener refuses a non-admin, so hiding the link is not the only guard');
+});
+
+test('BAS32 the quick manager adds and edits, and does not delete', () => {
+  // Deactivating and deleting change what payment history can name. A modal
+  // opened to unblock one payment is the wrong place to invite either.
+  assert.ok(/function savePurchBankAccount\(\)/.test(PURCHJS));
+  assert.ok(/function editPurchBankAccount\(/.test(PURCHJS));
+  assert.strictEqual(/function deletePurchBankAccount/.test(PURCHJS), false,
+    'no delete in the modal');
+  assert.strictEqual(/togglePurchBankAccountActive/.test(PURCHJS), false,
+    'no deactivate in the modal');
+  assert.strictEqual(/\.delete\(\)/.test(PURCHJS), false,
+    'and nothing in this file deletes a row');
+  assert.ok(/bank-accounts\.html/.test(PURCHHTML),
+    'the full page is still reachable for both');
+});
+
+test('BAS33 the same guards as the full page, so one account is not entered twice', () => {
+  const save = /async function savePurchBankAccount\(\)[\s\S]*?\n}/.exec(PURCHJS)[0];
+  assert.ok(/if \(!nickname\)/.test(save), 'nickname required');
+  assert.ok(/if \(!bankName\)/.test(save), 'bank name required');
+  assert.ok(/if \(!holder\)/.test(save), 'holder required');
+  assert.ok(/if \(!number\)/.test(save), 'number required');
+  assert.ok(/PURCH_IFSC_RE\.test\(ifsc\)/.test(save), 'IFSC format checked when given');
+  assert.ok(/already have an account nicknamed/.test(save),
+    'a duplicate nickname is named, not left to the constraint');
+  assert.ok(/Account number already saved as/.test(save),
+    'and so is a duplicate number');
+  // The same normalisation as bank-accounts.js, or the duplicate checks
+  // above would not bite on the same account typed with spaces.
+  assert.ok(/replace\(\/\[\\s-\]\+\/g, ''\)/.test(PURCHJS),
+    'spaces and dashes out, as on the full page');
+  assert.strictEqual(
+    /function normalisePurchAccountNumber\(v\) \{ return String\(v \|\| ''\)\.replace\(\/\[\\s-\]\+\/g, ''\); \}/.test(PURCHJS),
+    true, 'byte for byte the rule the full page uses');
+});
+
+test('BAS34 a new account fills only the rows that have none', () => {
+  // A convenience, not a correction. Silently repointing an account someone
+  // already chose would be a bookkeeping error dressed up as help.
+  const fill = /function selectPurchBankWhereEmpty\([\s\S]*?\n}/.exec(PURCHJS);
+  assert.ok(fill, 'the helper exists');
+  assert.ok(/if \(!sel \|\| sel\.value \|\| method === 'cash'\) return;/.test(fill[0]),
+    'a row that already names an account, or is cash, is left alone');
+  // And it only runs on an add, never on an edit.
+  const save = /async function savePurchBankAccount\(\)[\s\S]*?\n}/.exec(PURCHJS)[0];
+  assert.ok(/if \(!wasEdit\) \{[\s\S]*?selectPurchBankWhereEmpty/.test(save),
+    'only a newly added account is filled in anywhere');
+  assert.ok(/await loadPurchBankAccounts\(\);/.test(save),
+    'every picker is refilled, so the new account is selectable without a reload');
 });
