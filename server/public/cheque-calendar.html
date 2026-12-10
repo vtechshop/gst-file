@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cheque Calendar - GST Management System</title>
+  <link rel="stylesheet" href="client/css/style.css?v=35">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
+  <script src="shared/india-districts.js?v=29"></script>
+  <script src="client/js/api/apiClient.js?v=30"></script>
+  <script src="client/js/api/backup.js?v=29"></script>
+  <script src="client/js/core/config.js?v=33"></script>
+  <script src="client/js/api/product-sync.js?v=39"></script>
+  <script src="client/js/core/auth.js?v=30"></script>
+  <script src="shared/access-modules.js?v=4"></script>
+  <script src="client/js/core/access.js?v=4"></script>
+  <script src="client/js/utilities/utils.js?v=36"></script>
+  <script src="client/js/core/search.js?v=29"></script>
+  <script src="client/js/pages/profile.js?v=43"></script>
+  <script src="client/js/pages/payments.js?v=32"></script>
+  <script src="client/js/pages/cheque-calendar.js?v=1"></script>
+
+  <style>
+    /* The month grid. Page-scoped on purpose: nothing else in the
+       application draws a calendar, so this does not belong in the
+       stylesheet every one of the other pages downloads. Every colour
+       comes from a variable, so the dark theme needs no second copy. */
+    .cc-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 20px; }
+    .cc-tile { background: var(--card-bg); border: 1px solid var(--border); border-left: 4px solid var(--border);
+               border-radius: var(--radius-sm); padding: 12px 14px; box-shadow: var(--shadow); }
+    .cc-tile-pending  { border-left-color: var(--warning); }
+    .cc-tile-cleared  { border-left-color: var(--success); }
+    .cc-tile-bounced  { border-left-color: var(--danger); }
+    .cc-tile-overdue  { border-left-color: var(--danger); background: var(--primary-xlight); }
+    .cc-tile-head { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .4px;
+                    color: var(--text-muted); display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+    .cc-tile-count { margin-left: auto; font-weight: 500; text-transform: none; letter-spacing: 0; }
+    .cc-tile-rows div { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; padding: 2px 0; }
+    .cc-tile-rows strong { font-variant-numeric: tabular-nums; }
+    .cc-in { color: var(--success); }
+    .cc-out-l { color: var(--info); }
+
+    .cc-monthbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+    .cc-monthbar h2 { font-size: 18px; margin: 0; min-width: 190px; }
+
+    .cc-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 1px;
+               background: var(--border); border: 1px solid var(--border);
+               border-radius: var(--radius-sm); overflow: hidden; }
+    .cc-dow { background: var(--card-bg); padding: 7px 4px; text-align: center; font-size: 11px;
+              font-weight: 700; text-transform: uppercase; letter-spacing: .5px; color: var(--text-muted); }
+    .cc-day { background: var(--card-bg); min-height: 96px; padding: 5px 5px 7px; cursor: pointer; overflow: hidden; }
+    .cc-day:hover { background: var(--primary-xlight); }
+    .cc-day:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+    .cc-day.cc-out { opacity: .4; }
+    .cc-day.cc-today { box-shadow: inset 0 0 0 2px var(--primary); }
+    .cc-day.cc-sel { background: var(--primary-xlight); box-shadow: inset 0 0 0 2px var(--accent); }
+    .cc-day-overdue .cc-daynum::after { content: '!'; color: var(--danger); font-weight: 700; margin-left: 3px; }
+    .cc-daynum { font-size: 12px; font-weight: 700; color: var(--text-muted); margin-bottom: 2px; }
+    .cc-chip { display: block; border-left: 3px solid var(--border); border-radius: 3px;
+               padding: 1px 4px; margin-top: 2px; font-size: 11px; line-height: 1.45;
+               white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+               background: var(--bg); color: var(--text); font-variant-numeric: tabular-nums; }
+    .cc-chip-pending { border-left-color: var(--warning); }
+    .cc-chip-cleared { border-left-color: var(--success); }
+    .cc-chip-bounced { border-left-color: var(--danger); text-decoration: line-through; }
+    .cc-arrow { font-weight: 700; margin-right: 3px; }
+    .cc-chip-no { color: var(--text-muted); }
+    .cc-more { display: block; font-size: 10px; color: var(--text-muted); margin-top: 2px; }
+    .cc-loading, .cc-warn { padding: 24px; text-align: center; color: var(--text-muted); }
+    .cc-warn { color: var(--danger); }
+    .cc-row-overdue td { background: rgba(211, 47, 47, .06); }
+    .cc-actions { display: flex; gap: 4px; margin-top: 4px; flex-wrap: wrap; }
+    .cc-legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--text-muted); margin-top: 10px; }
+    .cc-legend span { display: inline-flex; align-items: center; gap: 5px; }
+    .cc-dot { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+
+    @media (max-width: 760px) {
+      .cc-day { min-height: 64px; padding: 3px; }
+      .cc-chip-no { display: none; }
+      .cc-chip { font-size: 10px; padding: 1px 2px; }
+      .cc-monthbar h2 { min-width: 0; font-size: 16px; }
+    }
+  </style>
+</head>
+<body>
+<div class="app-layout">
+
+  <aside class="sidebar">
+    <a class="sidebar-brand" href="dashboard.html">
+      <div class="brand-icon"><i class="fas fa-file-invoice-dollar"></i></div>
+      <span>GST Invoice<br>Management</span>
+    </a>
+    <nav class="sidebar-menu">
+      <div class="menu-section">Main</div>
+      <a href="dashboard.html" class="menu-item"><i class="fas fa-tachometer-alt"></i> Dashboard</a>
+      <div class="menu-section">Invoices / Sales</div>
+      <a href="invoice.html" class="menu-item"><i class="fas fa-plus-circle"></i> New Invoice</a>
+      <a href="invoice-list.html" class="menu-item"><i class="fas fa-list-alt"></i> Invoice List</a>
+      <a href="proforma.html" class="menu-item"><i class="fas fa-file-contract"></i> New Proforma</a>
+      <a href="proforma-list.html" class="menu-item"><i class="fas fa-folder-open"></i> Proforma Invoices</a>
+      <a href="cdnotes.html" class="menu-item"><i class="fas fa-file-minus"></i> Credit / Debit Notes</a>
+      <a href="sales-returns.html" class="menu-item"><i class="fas fa-rotate-left"></i> Sales Returns</a>
+      <a href="bill-of-supply.html" class="menu-item"><i class="fas fa-file-invoice"></i> Bill of Supply</a>
+      <a href="revised-invoice.html" class="menu-item"><i class="fas fa-file-pen"></i> Revised Invoice</a>
+      <a href="advances.html" class="menu-item"><i class="fas fa-hand-holding-dollar"></i> Advances</a>
+      <a href="vouchers.html" class="menu-item"><i class="fas fa-receipt"></i> Vouchers</a>
+      <a href="challans.html" class="menu-item"><i class="fas fa-file-signature"></i> Delivery Challans</a>
+      <a href="amendments.html" class="menu-item"><i class="fas fa-pen-to-square"></i> Amendments</a>
+      <div class="menu-section">Warranty</div>
+      <a href="warranty-list.html" class="menu-item"><i class="fas fa-shield-halved"></i> Warranty List</a>
+      <div class="menu-section">Purchases</div>
+      <a href="vendors.html" class="menu-item"><i class="fas fa-truck"></i> Vendors</a>
+      <a href="vendor-ledger.html" class="menu-item"><i class="fas fa-book"></i> Vendor Ledger</a>
+      <a href="purchase-orders.html" class="menu-item"><i class="fas fa-file-signature"></i> Purchase Orders</a>
+      <a href="purchases.html" class="menu-item"><i class="fas fa-cart-plus"></i> New Purchase</a>
+      <a href="purchase-list.html" class="menu-item"><i class="fas fa-boxes"></i> Purchase List</a>
+      <a href="purchase-returns.html" class="menu-item"><i class="fas fa-undo"></i> Purchase Returns</a>
+      <a href="purchase-notes.html" class="menu-item"><i class="fas fa-file-invoice"></i> Purchase Credit / Debit Notes</a>
+      <div class="menu-section">Inventory</div>
+      <a href="stock.html" class="menu-item"><i class="fas fa-warehouse"></i> Stock Summary</a>
+      <a href="stock-ledger.html" class="menu-item"><i class="fas fa-clipboard-list"></i> Stock Ledger</a>
+      <a href="stock-locations.html" class="menu-item"><i class="fas fa-map-location-dot"></i> Locations</a>
+      <a href="stock-transfers.html" class="menu-item"><i class="fas fa-right-left"></i> Transfers</a>
+      <a href="stock-serials.html" class="menu-item"><i class="fas fa-barcode"></i> Serial Numbers</a>
+      <div class="menu-section">GST / Special</div>
+      <a href="eway-bills.html" class="menu-item"><i class="fas fa-truck-fast"></i> E-Way Bills</a>
+      <a href="challans.html#job-workers" class="menu-item"><i class="fas fa-industry"></i> Job Workers</a>
+      <div class="menu-section">HSN</div>
+      <a href="hsn.html#b2b" class="menu-item"><i class="fas fa-barcode"></i> B2B HSN</a>
+      <a href="hsn.html#b2c" class="menu-item"><i class="fas fa-tags"></i> B2C HSN</a>
+      <div class="menu-section">Masters</div>
+      <a href="customers.html" class="menu-item"><i class="fas fa-address-book"></i> Customers</a>
+      <a href="customer-ledger.html" class="menu-item"><i class="fas fa-book"></i> Customer Ledger</a>
+      <a href="products.html" class="menu-item"><i class="fas fa-box"></i> Products</a>
+      <div class="menu-section">Expenses</div>
+      <a href="expenses.html" class="menu-item"><i class="fas fa-receipt"></i> Expenses</a>
+      <div class="menu-section">Reports</div>
+      <a href="reports.html" class="menu-item"><i class="fas fa-chart-bar"></i> Reports &amp; Export</a>
+      <a href="product-sales.html" class="menu-item"><i class="fas fa-ranking-star"></i> Product Sales</a>
+      <a href="gstr3b.html" class="menu-item"><i class="fas fa-calculator"></i> GSTR-3B Summary</a>
+      <a href="document-register.html" class="menu-item"><i class="fas fa-book-open"></i> Document Register</a>
+      <a href="cheque-calendar.html" class="menu-item active"><i class="fas fa-calendar-check"></i> Cheque Calendar</a>
+      <div class="menu-section">Settings</div>
+      <a href="#" class="menu-item" onclick="openProfileModal();return false;"><i class="fas fa-building"></i> Business Profile</a>
+    </nav>
+    <div class="sidebar-user">
+      <div class="user-avatar"><i class="fas fa-user"></i></div>
+      <div class="user-info" onclick="openSettingsModal()" title="Click to open settings">
+        <div class="user-name" id="navUserName">User</div>
+        <div class="user-role">GST Manager</div>
+      </div>
+      <button type="button" class="btn-logout btn-settings" onclick="openSettingsModal()" title="Settings"><i class="fas fa-cog"></i></button>
+      <button type="button" class="btn-logout" id="logoutBtn" title="Logout"><i class="fas fa-sign-out-alt"></i></button>
+    </div>
+  </aside>
+
+  <div class="main-content">
+    <div class="top-bar">
+      <button type="button" class="menu-toggle" id="menuToggle" aria-label="Toggle sidebar menu"><i class="fas fa-bars"></i></button>
+      <span class="page-title"><i class="fas fa-calendar-check"></i>Cheque Calendar</span>
+      <button type="button" class="btn btn-secondary btn-sm btn-icon ml-auto" onclick="openGlobalSearch()" title="Search everywhere (Ctrl+K)" aria-label="Global search"><i class="fas fa-search"></i></button>
+    </div>
+
+    <div class="content">
+      <p class="text-muted-sm mb-16"><i class="fas fa-info-circle"></i>
+        Every cheque written or received, placed on the day it can be presented at the bank —
+        its cheque date, not the day it changed hands. A cheque still Pending after that date
+        should have cleared by now, and is marked so you can chase it.</p>
+
+      <div class="cc-tiles" id="ccTotals"></div>
+
+      <div class="card mb-20">
+        <div class="card-body">
+          <div class="cc-monthbar">
+            <button type="button" class="btn btn-secondary btn-sm btn-icon" onclick="ccShiftMonth(-1)" title="Previous month" aria-label="Previous month"><i class="fas fa-chevron-left"></i></button>
+            <h2 id="ccMonthLabel">&nbsp;</h2>
+            <button type="button" class="btn btn-secondary btn-sm btn-icon" onclick="ccShiftMonth(1)" title="Next month" aria-label="Next month"><i class="fas fa-chevron-right"></i></button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="ccGoToday()"><i class="fas fa-calendar-day"></i> Today</button>
+
+            <div class="form-group mb-0 ml-auto">
+              <select id="ccStatus" class="form-control" onchange="ccApplyFilters()" aria-label="Filter by cheque status">
+                <option value="">Any status</option>
+                <option value="pending">Pending only</option>
+                <option value="cleared">Cleared only</option>
+                <option value="bounced">Bounced only</option>
+              </select>
+            </div>
+            <div class="form-group mb-0">
+              <select id="ccDirection" class="form-control" onchange="ccApplyFilters()" aria-label="Filter by direction">
+                <option value="">In and out</option>
+                <option value="in">Coming in only</option>
+                <option value="out">Going out only</option>
+              </select>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="loadChequeCalendar()"><i class="fas fa-arrows-rotate"></i> Refresh</button>
+          </div>
+
+          <div class="cc-grid" id="ccGrid"></div>
+
+          <div class="cc-legend">
+            <span><span class="cc-dot" style="background:var(--warning)"></span> Pending</span>
+            <span><span class="cc-dot" style="background:var(--success)"></span> Cleared</span>
+            <span><span class="cc-dot" style="background:var(--danger)"></span> Bounced</span>
+            <span>&#8595; coming in &nbsp; &#8593; going out</span>
+            <span>Click a day to see only its cheques.</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title"><i class="fas fa-money-check"></i> <span id="ccListTitle">Cheques</span></span>
+          <div class="d-flex gap-10">
+            <button type="button" class="btn btn-secondary btn-sm d-none" id="ccClearDay" onclick="ccClearDay()"><i class="fas fa-xmark"></i> Show whole month</button>
+            <button type="button" class="btn btn-primary btn-sm" onclick="ccExportCsv()"><i class="fas fa-file-csv"></i> Export CSV</button>
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="table-responsive">
+            <table class="table">
+              <thead><tr>
+                <th>Cheque date</th><th>Number</th><th>In / Out</th><th>Party</th>
+                <th>Document</th><th>Bank account</th><th class="text-right">Amount</th><th>Status</th>
+              </tr></thead>
+              <tbody id="ccListBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+<script>
+document.addEventListener('DOMContentLoaded', () => { initChequeCalendar(); });
+</script>
+</body>
+</html>

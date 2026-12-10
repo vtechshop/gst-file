@@ -1274,4 +1274,77 @@ router.post('/workbook', express.json({ limit: WORKBOOK_BODY_LIMIT }),
     res.send(Buffer.from(buffer));
   }));
 
+// ══════════════════════════════════════════════════════════════════════
+//  Cheque calendar
+// ══════════════════════════════════════════════════════════════════════
+//
+// Every cheque, in or out, by the date it is dated for — which is the date
+// it can be presented, and so the date the money is expected to move. NOT
+// payment_date, which is when it was handed over; a post-dated cheque is
+// precisely the case where those two differ, and it is the whole reason
+// this view exists.
+//
+// Direction is derived from the document, not stored: a cheque against a
+// sales invoice is money coming IN, one against a purchase or a purchase
+// order is money going OUT. Both matter on the same calendar, because the
+// question it answers — "is there enough in that account on the 14th?" —
+// cannot be answered from one side alone.
+//
+// Only cheques recorded since cheque tracking shipped have a cheque_date,
+// so only those can be placed on a calendar. An older cheque row has NULL
+// there and is deliberately left off rather than guessed onto payment_date:
+// inventing a presentation date it never had would make the calendar lie.
+const CHEQUE_SOURCES = [
+  { kind: 'b2b',            table: 'b2b_invoices',    number: 'invoice_number',  party: 'customer_name', dir: 'in'  },
+  { kind: 'b2c',            table: 'b2c_invoices',    number: 'invoice_number',  party: 'customer_name', dir: 'in'  },
+  { kind: 'purchase',       table: 'purchases',       number: 'purchase_number', party: 'vendor_name',   dir: 'out' },
+  { kind: 'purchase_order', table: 'purchase_orders', number: 'document_number', party: 'vendor_name',   dir: 'out' }
+];
+
+router.get('/cheques', asyncRoute(async (req, res) => {
+  const { from, to } = partyRange(req);
+  const params = [req.userId];
+  const range = rangeClause(params, from, to, 'pm.cheque_date');
+
+  // One branch per document type so each can name its own number and party
+  // columns. The join is on BOTH id and type: invoice_id is not unique
+  // across tables, and joining on id alone would attach a purchase's
+  // cheque to a same-id invoice.
+  const branches = CHEQUE_SOURCES.map((srcDef) => `
+    SELECT pm.id, pm.amount, pm.payment_date, pm.cheque_number, pm.cheque_date,
+           COALESCE(pm.cheque_status, 'cleared') AS cheque_status,
+           pm.cheque_status_at, pm.bank_account_id, pm.reference_number,
+           pm.invoice_id, '${srcDef.kind}' AS invoice_type, '${srcDef.dir}' AS direction,
+           d.${srcDef.number} AS document_number, d.${srcDef.party} AS party_name
+      FROM payments pm
+      JOIN ${srcDef.table} d ON d.id = pm.invoice_id AND d.user_id = pm.user_id
+     WHERE pm.user_id = $1 AND pm.method = 'cheque'
+       AND pm.invoice_type = '${srcDef.kind}'
+       AND pm.cheque_date IS NOT NULL${range}`).join('\n    UNION ALL');
+
+  const sql = `
+    WITH chq AS (${branches})
+    SELECT chq.*, ba.nickname AS bank_nickname, ba.bank_name
+      FROM chq
+      LEFT JOIN bank_accounts ba ON ba.id = chq.bank_account_id
+     ORDER BY chq.cheque_date, chq.document_number`;
+
+  const { rows } = await pool.query(sql, params);
+
+  // Totals the calendar header shows, computed here so the page cannot
+  // arrive at a different answer from the same rows. A bounced cheque is
+  // counted in its own bucket and in neither of the other two: it is not
+  // money and it is not expected either.
+  const bucket = () => ({ in: 0, out: 0, count: 0 });
+  const totals = { pending: bucket(), cleared: bucket(), bounced: bucket() };
+  rows.forEach((r) => {
+    const t = totals[r.cheque_status];
+    if (!t) return;
+    t[r.direction] += Number(r.amount) || 0;
+    t.count += 1;
+  });
+
+  res.json({ from, to, cheques: rows, totals });
+}));
+
 module.exports = router;

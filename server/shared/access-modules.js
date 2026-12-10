@@ -81,7 +81,7 @@
     { key: 'expenses', label: 'Expenses', pages: ['expenses.html'], api: ['/expenses', '/expense_categories'] },
 
     { key: 'reports', label: 'Reports, GST Returns & Export',
-      pages: ['reports.html', 'product-sales.html', 'gstr1.html', 'gstr3b.html', 'hsn.html', 'document-register.html', 'party-history.html'],
+      pages: ['reports.html', 'product-sales.html', 'gstr1.html', 'gstr3b.html', 'hsn.html', 'document-register.html', 'party-history.html', 'cheque-calendar.html'],
       api: ['/reports'] },
 
     // ── Admin only. No actions: not grantable, by design. ──

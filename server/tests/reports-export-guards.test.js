@@ -175,7 +175,14 @@ test('G16 the GSTR-1 workbook is written by ExcelJS, on the server', () => {
 test('G17 the workbook route formats rows, it does not compute them', () => {
   // It must not read the database: every figure in the workbook is the one
   // the page already computed and verified.
-  const workbook = ROUTE.slice(ROUTE.indexOf("router.post('/workbook'"));
+  // Bounded to the handler, not to the end of the file. The claim is about
+  // THIS route — a reporting endpoint added after it is supposed to query,
+  // and an unbounded slice would read that endpoint's SQL as this one's.
+  const start = ROUTE.indexOf("router.post('/workbook'");
+  assert.ok(start !== -1, 'the workbook route must exist');
+  const next = ROUTE.indexOf('\nrouter.', start + 1);
+  const workbook = next === -1 ? ROUTE.slice(start) : ROUTE.slice(start, next);
+  assert.ok(/ExcelJS|ws\.getRow/.test(workbook), 'the slice must actually cover the handler');
   assert.equal(/pool\.query|SELECT |FROM /.test(workbook), false,
     'the workbook route must not query anything');
   // The date column crosses as YYYY-MM-DD and becomes a UTC-midnight date,
