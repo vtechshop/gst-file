@@ -62,36 +62,177 @@
 --
 -- RE-RUNNABLE
 -- -----------
--- Step 2 selects only constraints still set to CASCADE, so a second run
--- finds nothing and does nothing. Step 3 asserts the END STATE rather
+-- Step 3 selects only constraints still set to CASCADE, so a second run
+-- finds nothing and does nothing. Step 4 asserts the END STATE rather
 -- than the delta, so it passes on a re-run, and also on a database built
 -- fresh from schema.sql where these are already RESTRICT.
+--
+-- ORDER-INDEPENDENT
+-- -----------------
+-- This file and migration_bank_accounts.sql can be applied in either
+-- order. Step 1 explains why: the required list holds only keys that exist
+-- independently of that migration, and the table it creates is covered by
+-- step 4's zero-CASCADE assertion instead of by name.
 -- =====================================================================
 
 
--- ── 1. Snapshot the targets ──────────────────────────────────────────
+-- ── 1. The keys this migration is responsible for ────────────────────
 --
--- Gathered into arrays before anything is altered, rather than driving a
--- FOR loop straight off pg_constraint. The loop body modifies the very
--- catalog the query reads, and a cursor over changing rows is not a safe
--- thing to iterate; a snapshot is.
+-- 49 (table, column) pairs: 48 tenant tables' user_id, plus profiles.id,
+-- which is both the primary key and a cascade path.
 --
--- Names are discovered rather than assumed. All 49 are declared inline on
--- the column, so PostgreSQL named them by its <table>_<column>_fkey
--- convention - but a table recreated by hand, or a constraint added out
--- of band, can carry a different name, and a migration holding 49
--- hardcoded names would fail on the first mismatch having already altered
--- the ones before it. Each is found by SHAPE and re-added under the name
--- it actually had.
+-- Listed explicitly - and the apparent contradiction with "names are
+-- discovered rather than assumed" in step 3 is the point of the
+-- distinction. A CONSTRAINT NAME is an implementation detail PostgreSQL
+-- picked, which a table rebuilt by hand can change without changing
+-- anything that matters; holding 49 constraint names would make this file
+-- fail on a cosmetic difference. A (TABLE, COLUMN) pair is not an
+-- implementation detail. It IS the thing being protected, and it cannot
+-- differ without the schema itself differing.
+--
+-- WHY COUNTING WAS NOT ENOUGH
+-- ---------------------------
+-- "At least 49 RESTRICT and zero CASCADE" is also true of a database where
+-- payments_user_id_fkey has been DROPPED outright and two tenant tables
+-- added since have taken its place in the total: 50 RESTRICT, 0 CASCADE,
+-- assertions satisfied, and the payments ledger with no protection at all.
+-- A count cannot see WHICH tables are covered. This list can, and it names
+-- the gap instead of absorbing it.
+--
+-- A pair whose key exists but carries neither CASCADE nor RESTRICT - SET
+-- NULL, say, which on a user delete would orphan every row rather than
+-- refuse - is reported as missing as well, because for the purpose of this
+-- file it is missing.
+--
+-- WHY bank_accounts.user_id IS NOT IN THE LIST
+-- -------------------------------------------
+-- It is an ownership key like the others, but it declares ON DELETE
+-- RESTRICT in its own CREATE TABLE. Requiring it here would make this file
+-- depend on migration ORDER - it would fail whenever it runs BEFORE
+-- migration_bank_accounts.sql, and the manifest's order must not be the
+-- only reason a safety migration passes. Every table created after this
+-- file is held to the same standard by the zero-CASCADE assertion in step
+-- 4, which is not a list and needs no maintenance as the schema grows.
+--
+-- THE ONE MAINTENANCE OBLIGATION
+-- ------------------------------
+-- Adding a tenant table needs no change here. RENAMING or RETIRING one of
+-- the 49 below does: this file must be updated in the same migration that
+-- does it, or the next run refuses and names the pair it can no longer
+-- find. That is the intended failure - a protected table disappearing
+-- silently is the thing this list exists to prevent - but it is a cost, and
+-- it belongs written down rather than discovered.
 DO $$
 DECLARE
-  v_names  TEXT[];
-  v_tables TEXT[];
-  v_cols   TEXT[];
-  v_upd    TEXT[];
-  n_found  INTEGER;
-  i        INTEGER;
+  v_required TEXT[] := ARRAY[
+    'advance_adjustments.user_id', 'b2b_hsn.user_id', 'b2b_invoices.user_id',
+    'b2c_hsn.user_id', 'b2c_invoices.user_id', 'bill_of_supply.user_id',
+    'bill_of_supply_items.user_id', 'cdn_note_items.user_id', 'cdn_notes.user_id',
+    'customers.user_id', 'delivery_challan_items.user_id', 'delivery_challans.user_id',
+    'document_audit_log.user_id', 'eway_bills.user_id', 'expense_categories.user_id',
+    'expenses.user_id', 'gst_amendments.user_id', 'import_mappings.user_id',
+    'invoice_items.user_id', 'invoice_series_migrations.user_id', 'job_workers.user_id',
+    'payment_vouchers.user_id', 'payments.user_id', 'products.user_id',
+    'profiles.id', 'proforma_invoice_items.user_id', 'proforma_invoices.user_id',
+    'purchase_items.user_id', 'purchase_note_items.user_id', 'purchase_notes.user_id',
+    'purchase_order_items.user_id', 'purchase_orders.user_id', 'purchase_return_items.user_id',
+    'purchase_returns.user_id', 'purchases.user_id', 'receipt_vouchers.user_id',
+    'refund_vouchers.user_id', 'revised_invoice_items.user_id', 'revised_invoices.user_id',
+    'sales_return_items.user_id', 'sales_returns.user_id', 'self_invoices.user_id',
+    'stock_balances.user_id', 'stock_locations.user_id', 'stock_movements.user_id',
+    'stock_serials.user_id', 'unregistered_suppliers.user_id', 'vendors.user_id',
+    'warranties.user_id'
+  ];
+
+  n_req_cascade    INTEGER;
+  n_req_restrict   INTEGER;
+  n_missing        INTEGER;
+  missing_list     TEXT;
+
+  v_names          TEXT[];
+  v_tables         TEXT[];
+  v_cols           TEXT[];
+  v_upd            TEXT[];
+  n_found          INTEGER;
+  i                INTEGER;
+
+  n_unprotected    INTEGER;
+  unprotected_list TEXT;
+  n_restrict       INTEGER;
+  n_cascade        INTEGER;
+  stragglers       TEXT;
 BEGIN
+  -- ── 2. Refuse a schema this file does not recognise ────────────────
+  --
+  -- Checked BEFORE anything is altered, against the required list rather
+  -- than against a total. Two states are legitimate and both pass: all 49
+  -- still CASCADE (a database due this migration) and all 49 already
+  -- RESTRICT (a re-run, or a database built fresh from schema.sql).
+  --
+  -- Anything else stops here. A pair with no usable key means the schema is
+  -- not the one this migration was written against - a table renamed,
+  -- dropped, or rebuilt without its foreign key - and a table that cannot
+  -- be protected must never be reported as protected. A MIXTURE of the two
+  -- legitimate states means something converted part of this by hand, and
+  -- continuing from there would be guessing at what was intended.
+  SELECT count(*) FILTER (WHERE cur.del = 'c'),
+         count(*) FILTER (WHERE cur.del = 'r'),
+         count(*) FILTER (WHERE cur.del IS NULL),
+         string_agg(req.pair, ', ' ORDER BY req.pair) FILTER (WHERE cur.del IS NULL)
+    INTO n_req_cascade, n_req_restrict, n_missing, missing_list
+    FROM unnest(v_required) AS req(pair)
+    LEFT JOIN (
+      SELECT cl.relname || '.' || att.attname AS pair,
+             min(con.confdeltype::text)       AS del
+        FROM pg_constraint con
+        JOIN pg_class      cl  ON cl.oid = con.conrelid
+        JOIN pg_class      rf  ON rf.oid = con.confrelid
+        JOIN pg_namespace  ns  ON ns.oid = cl.relnamespace
+        JOIN unnest(con.conkey) AS k(attnum) ON TRUE
+        JOIN pg_attribute  att ON att.attrelid = cl.oid AND att.attnum = k.attnum
+       WHERE con.contype = 'f'
+         AND ns.nspname  = 'public'
+         AND rf.relname  = 'users'
+         AND array_length(con.conkey, 1) = 1
+         AND con.confdeltype IN ('c', 'r')
+       GROUP BY 1
+    ) cur ON cur.pair = req.pair;
+
+  IF n_missing > 0 THEN
+    RAISE EXCEPTION
+      'cascade protection: % of the 49 required ownership foreign keys to '
+      'users(id) cannot be found with an ownership delete rule: %. Nothing '
+      'was changed - a table this file cannot protect must not be reported '
+      'as protected.',
+      n_missing, missing_list;
+  END IF;
+
+  IF n_req_cascade > 0 AND n_req_restrict > 0 THEN
+    RAISE EXCEPTION
+      'cascade protection: half-converted schema - % required key(s) are '
+      'still ON DELETE CASCADE while % are already ON DELETE RESTRICT. '
+      'Nothing was changed.',
+      n_req_cascade, n_req_restrict;
+  END IF;
+
+  -- ── 3. Snapshot the targets, then convert ──────────────────────────
+  --
+  -- Gathered into arrays before anything is altered, rather than driving a
+  -- FOR loop straight off pg_constraint. The loop body modifies the very
+  -- catalog the query reads, and a cursor over changing rows is not a safe
+  -- thing to iterate; a snapshot is.
+  --
+  -- Names are discovered rather than assumed. All 49 are declared inline on
+  -- the column, so PostgreSQL named them by its <table>_<column>_fkey
+  -- convention - but a table recreated by hand, or a constraint added out
+  -- of band, can carry a different name, and a migration holding 49
+  -- hardcoded names would fail on the first mismatch having already altered
+  -- the ones before it. Each is found by SHAPE and re-added under the name
+  -- it actually had.
+  --
+  -- This selects EVERY single-column CASCADE key to users(id), not only the
+  -- required ones. A future tenant table that declares CASCADE by mistake
+  -- is therefore converted too, rather than merely reported in step 4.
   SELECT array_agg(conname ORDER BY tbl, col),
          array_agg(tbl     ORDER BY tbl, col),
          array_agg(col     ORDER BY tbl, col),
@@ -118,22 +259,6 @@ BEGIN
 
   n_found := COALESCE(n_found, 0);
 
-  -- 49 on a database that still has the cascades, 0 on one already
-  -- converted or built fresh from schema.sql. Anything in between means
-  -- the schema is not the one this migration was written against - a
-  -- table added, renamed, or half-converted by hand - and converting
-  -- "whatever happens to be there" would be guessing. Refuse before
-  -- altering anything.
-  IF n_found NOT IN (0, 49) THEN
-    RAISE EXCEPTION
-      'cascade protection: found % single-column CASCADE foreign key(s) to '
-      'users(id), expected 49 (unconverted) or 0 (already done). Nothing '
-      'was changed - the schema is not the one this migration targets.',
-      n_found;
-  END IF;
-
-  -- ── 2. Convert, name-preserving ────────────────────────────────────
-  --
   -- NOT VALID then VALIDATE, rather than a plain ADD: only the delete
   -- action is changing and every existing row already satisfies this
   -- exact foreign key, so the verification scan a plain ADD runs under
@@ -165,33 +290,50 @@ BEGIN
                    v_tables[i], v_names[i]);
   END LOOP;
 
-  RAISE NOTICE 'cascade protection: converted % constraint(s) to RESTRICT', n_found;
-END $$;
+  -- ── 4. Assert the end state, not the delta ─────────────────────────
+  --
+  -- Two assertions, and neither one is a count of the other's subject.
+  --
+  --   * Every required pair IS ON DELETE RESTRICT. Named individually, so a
+  --     key that went missing is named rather than averaged away.
+  --   * NOTHING single-column pointing at users(id) is left ON DELETE
+  --     CASCADE - required or not, known to this file or added long after
+  --     it. This is what covers bank_accounts.user_id and every tenant
+  --     table the schema gains later.
+  --
+  -- Both describe the END STATE rather than this run's delta, so they mean
+  -- the same thing on a first run, a re-run, and a fresh database.
+  --
+  -- A failure here aborts the transaction the runner opened, rolling back
+  -- the conversions above with it. There is no state in which some
+  -- constraints are converted and the migration is recorded as applied.
+  SELECT count(*) FILTER (WHERE cur.del IS DISTINCT FROM 'r'),
+         string_agg(req.pair || ' (' || COALESCE(cur.del, 'no key') || ')',
+                    ', ' ORDER BY req.pair) FILTER (WHERE cur.del IS DISTINCT FROM 'r')
+    INTO n_unprotected, unprotected_list
+    FROM unnest(v_required) AS req(pair)
+    LEFT JOIN (
+      SELECT cl.relname || '.' || att.attname AS pair,
+             min(con.confdeltype::text)       AS del
+        FROM pg_constraint con
+        JOIN pg_class      cl  ON cl.oid = con.conrelid
+        JOIN pg_class      rf  ON rf.oid = con.confrelid
+        JOIN pg_namespace  ns  ON ns.oid = cl.relnamespace
+        JOIN unnest(con.conkey) AS k(attnum) ON TRUE
+        JOIN pg_attribute  att ON att.attrelid = cl.oid AND att.attnum = k.attnum
+       WHERE con.contype = 'f'
+         AND ns.nspname  = 'public'
+         AND rf.relname  = 'users'
+         AND array_length(con.conkey, 1) = 1
+       GROUP BY 1
+    ) cur ON cur.pair = req.pair;
 
-
--- ── 3. Assert the end state, not the delta ───────────────────────────
---
--- Counts what IS RESTRICT rather than what this run changed, so the check
--- means the same thing on a first run, a re-run, and a fresh database.
--- 49 = 48 tenant-table user_id keys + profiles.id.
---
--- A failure here aborts the transaction the runner opened, rolling back
--- the conversions above with it. There is no state in which some
--- constraints are converted and the migration is recorded as applied.
-DO $$
-DECLARE
-  n_restrict INTEGER;
-  n_cascade  INTEGER;
-  stragglers TEXT;
-BEGIN
-  SELECT count(*) INTO n_restrict
-    FROM pg_constraint con
-    JOIN pg_class     cl ON cl.oid = con.conrelid
-    JOIN pg_class     rf ON rf.oid = con.confrelid
-    JOIN pg_namespace ns ON ns.oid = cl.relnamespace
-   WHERE con.contype = 'f' AND ns.nspname = 'public'
-     AND rf.relname = 'users' AND con.confdeltype = 'r'
-     AND array_length(con.conkey, 1) = 1;
+  IF n_unprotected > 0 THEN
+    RAISE EXCEPTION
+      'cascade protection: % required ownership foreign key(s) to users(id) '
+      'did not end up ON DELETE RESTRICT: %. Rolled back.',
+      n_unprotected, unprotected_list;
+  END IF;
 
   SELECT count(*),
          string_agg(cl.relname || '.' || con.conname, ', ' ORDER BY cl.relname)
@@ -211,12 +353,16 @@ BEGIN
       n_cascade, stragglers;
   END IF;
 
-  IF n_restrict <> 49 THEN
-    RAISE EXCEPTION
-      'cascade protection: expected exactly 49 RESTRICT foreign keys to '
-      'users(id), found %. Rolled back.',
-      n_restrict;
-  END IF;
+  SELECT count(*) INTO n_restrict
+    FROM pg_constraint con
+    JOIN pg_class     cl ON cl.oid = con.conrelid
+    JOIN pg_class     rf ON rf.oid = con.confrelid
+    JOIN pg_namespace ns ON ns.oid = cl.relnamespace
+   WHERE con.contype = 'f' AND ns.nspname = 'public'
+     AND rf.relname = 'users' AND con.confdeltype = 'r'
+     AND array_length(con.conkey, 1) = 1;
 
-  RAISE NOTICE 'cascade protection: verified 49 RESTRICT, 0 CASCADE';
+  RAISE NOTICE
+    'cascade protection: converted %, verified all 49 required keys RESTRICT, '
+    '% RESTRICT in total, 0 CASCADE', n_found, n_restrict;
 END $$;

@@ -29,11 +29,25 @@ const {
 } = require('../utils/validation');
 
 // The author column every tenant table now carries (see
-// migration_employee_accounts.sql). `profiles` is the one table in this
-// registry without one - it describes the account itself, so there is no
-// separate author to record.
+// migration_employee_accounts.sql). Two tables in this registry do not have
+// one, and both are read rather than raised:
+//
+//   * `profiles` describes the account itself, so there is no separate
+//     author to record.
+//   * `bank_accounts` is a company list that payments CHOOSE FROM. An
+//     Admin maintains it; nobody else writes to it, so there is no author
+//     worth storing - and author scoping would be actively wrong here.
+//     An employee at the default 'own' record scope would match no row
+//     (every account was created by the Admin), so the account picker
+//     would come back empty and a bank transfer would be unrecordable by
+//     exactly the employees who were granted Payments. Scope answers
+//     "which documents did I raise"; it is not a question about a lookup.
+//
+// Naming a table here keeps `created_by` out of its SELECT list as well,
+// which is what it needs: the column does not exist on it.
 const AUTHOR_COLUMN = 'created_by';
-const hasAuthor = (table) => table !== 'profiles';
+const UNAUTHORED_TABLES = new Set(['profiles', 'bank_accounts']);
+const hasAuthor = (table) => !UNAUTHORED_TABLES.has(table);
 
 // Whose data is this request operating in?
 //
@@ -477,9 +491,43 @@ const TABLES = {
   import_mappings: {
     columns: ['id','user_id','import_type','mapping','created_at','updated_at']
   },
+  // Listing the ledger is what this entry is for; WRITING it is not.
+  //
+  // routes/payments.js owns every payment write, because recording one has
+  // to update the document header's cached payment_status/amount_paid in
+  // the SAME transaction, under the header's row lock, with the
+  // over-payment and idempotency rules applied. A plain INSERT or PATCH
+  // through here would do none of that: the ledger and the header would
+  // disagree, silently, until the next payment on that document happened to
+  // recompute them. readOnly closes those paths (405) and leaves GET
+  // exactly as it was — loadPaymentsForInvoice() in js/payments.js still
+  // reads through this router, which is the only thing it was ever used for.
   payments: {
+    readOnly: true,
+    // cheque_* is readable here because the payment history IS the cheque
+    // register: loadPaymentsForInvoice() reads through this router, and a
+    // column missing from this list simply does not reach the browser, so
+    // leaving them out would have shown a cheque with no number, date or
+    // status. Still readOnly — a cheque's status moves through the bespoke
+    // cheque-status endpoint, which holds the header lock and recomputes the
+    // document, neither of which a generic PATCH would do.
     columns: ['id','user_id','invoice_id','invoice_type','amount','method',
-      'payment_date','reference_number','note','created_at']
+      'payment_date','reference_number','note','bank_account_id','created_at',
+      'cheque_number','cheque_date','cheque_status','cheque_status_at']
+  },
+
+  // The accounts WE pay suppliers from. Ordinary CRUD, with one rule the
+  // application layer must honour and this allow-list quietly supports:
+  // an account is DEACTIVATED (is_active = false), never deleted, because
+  // payments reference it. The FK is ON DELETE RESTRICT, so a delete of a
+  // referenced account is refused by the database regardless.
+  //
+  // account_number is stored in full — a ledger has to be able to identify
+  // the account — and masked by the UI wherever it is listed. There is no
+  // column here for a password, PIN or OTP, and there must never be one.
+  bank_accounts: {
+    columns: ['id','user_id','nickname','bank_name','account_holder','account_number',
+      'ifsc','branch','is_active','created_at','updated_at']
   },
   // ── Vouchers and self invoices (Phase 2, Module 4B-impl) ──
   //    Four separate domain tables, deliberately not one. See

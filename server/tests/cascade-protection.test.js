@@ -207,6 +207,14 @@ async function api(method, url, { token, body } = {}) {
 const errOf = (r) => (r && r.body && r.body.error) || {};
 
 let BEFORE_FKS, BEFORE_INDEXES, BEFORE_NOTNULL;
+// How many single-column ownership keys point at users(id) on THIS
+// database, discovered rather than pinned. It was 49 when the migration
+// was written (48 tenant tables plus profiles.id) and rises as tenant
+// tables are added - bank_accounts is the 50th. The invariant these cases
+// are about is "all of them, whatever their number, and the same set back
+// again", not the number itself; the floor of 49 is still asserted below,
+// and the migration refuses fewer than 49 for the same reason.
+let OWNERSHIP;
 
 // ═══════════════════════════════════════════════════════════════════════
 test('setup: connect and record the pre-migration state', async () => {
@@ -222,7 +230,7 @@ test('setup: connect and record the pre-migration state', async () => {
   // database that has never had it applied. Restoring CASCADE here is
   // exactly what the rollback script is for, so using it also exercises it
   // before anything depends on it.
-  if ((await deltypeCount('r')) === 49) {
+  if ((await deltypeCount('r')) >= 49) {
     await db.query(ROLLBACK_SQL);
   }
 
@@ -238,7 +246,8 @@ test('setup: connect and record the pre-migration state', async () => {
   // created_by to 42 more tables, and a later feature may add more; what
   // matters is that the ORIGINAL four are still SET NULL (C10b) and that
   // the 49 ownership keys are all still CASCADE here.
-  assert.equal(BEFORE_FKS.filter(r => r.confdeltype === 'c').length, 49, '49 ownership, CASCADE');
+  OWNERSHIP = BEFORE_FKS.filter(r => r.confdeltype === 'c').length;
+  assert.ok(OWNERSHIP >= 49, 'at least the 49 ownership keys, all CASCADE, found ' + OWNERSHIP);
   assert.ok(BEFORE_FKS.filter(r => r.confdeltype === 'n').length >= 4, 'attribution keys are SET NULL');
   assert.equal(BEFORE_FKS.filter(r => r.confdeltype === 'r').length, 0, 'none converted yet');
 });
@@ -279,21 +288,21 @@ test('C3 the migration is registered, the rollback is not', () => {
 
 // ── C4  transactional ───────────────────────────────────────────────
 test('C4 the conversion is transactional — a rollback undoes all of it', async () => {
-  assert.equal(await deltypeCount('c'), 49, 'starting from CASCADE');
+  assert.equal(await deltypeCount('c'), OWNERSHIP, 'starting from CASCADE');
   await db.query('BEGIN');
   await db.query(MIG_SQL);
-  assert.equal(await deltypeCount('r'), 49, 'converted inside the transaction');
+  assert.equal(await deltypeCount('r'), OWNERSHIP, 'converted inside the transaction');
   await db.query('ROLLBACK');
-  assert.equal(await deltypeCount('c'), 49,
-    'all 49 back to CASCADE — so a failed assertion leaves no partial conversion');
+  assert.equal(await deltypeCount('c'), OWNERSHIP,
+    'every one back to CASCADE — so a failed assertion leaves no partial conversion');
   assert.equal(await deltypeCount('r'), 0);
 });
 
 // ── C5  apply ───────────────────────────────────────────────────────
-test('C5 applying the migration converts exactly 49 to RESTRICT', async () => {
+test('C5 applying the migration converts every ownership key to RESTRICT', async () => {
   await db.query(MIG_SQL);
   const after = await userFks();
-  assert.equal(after.filter(r => r.confdeltype === 'r').length, 49, 'exactly 49 RESTRICT');
+  assert.equal(after.filter(r => r.confdeltype === 'r').length, OWNERSHIP, 'all of them RESTRICT');
   assert.equal(after.filter(r => r.confdeltype === 'c').length, 0, 'no CASCADE left');
   assert.equal(after.length, BEFORE_FKS.length, 'no constraint was added or lost');
   assert.equal(after.filter(r => r.confdeltype === 'n').length,
@@ -330,8 +339,12 @@ test('C9 NOT NULL on user_id is untouched', async () => {
   // The snapshot covers every pg_attribute row named user_id, index
   // columns included, so NOT NULL is counted on the `|true` lines exactly
   // as the original assertion did.
-  assert.equal(tenant.filter(l => l.endsWith('|true')).length, 48,
-    'all 48 tenant user_id columns are still NOT NULL');
+  // 49 since bank_accounts joined them. Counted rather than pinned would
+  // assert nothing here, because the snapshot it is compared against is
+  // the same query - the number is what says a column did not lose NOT
+  // NULL while this migration ran.
+  assert.equal(tenant.filter(l => l.endsWith('|true')).length, 49,
+    'all 49 tenant user_id columns are still NOT NULL');
 });
 
 test('C10 ON UPDATE behaviour is preserved', async () => {
@@ -443,14 +456,14 @@ test('C17 an account owning nothing at all can still be deleted', async () => {
 // ── C18  idempotent ────────────────────────────────────────────────
 test('C18 the migration is safely re-runnable', async () => {
   await db.query(MIG_SQL);
-  assert.equal(await deltypeCount('r'), 49, 'second run is a no-op, not an error');
+  assert.equal(await deltypeCount('r'), OWNERSHIP, 'second run is a no-op, not an error');
   assert.equal(await deltypeCount('c'), 0);
 });
 
 // ── C19  rollback ──────────────────────────────────────────────────
 test('C19 the rollback restores the original state, then forward again', async () => {
   await db.query(ROLLBACK_SQL);
-  assert.equal(await deltypeCount('c'), 49, 'all 49 back to CASCADE');
+  assert.equal(await deltypeCount('c'), OWNERSHIP, 'every one back to CASCADE');
   assert.equal(await deltypeCount('r'), 0);
 
   const names = (await userFks()).map(r => r.tbl + '.' + r.col + '=' + r.conname).sort();
@@ -461,7 +474,7 @@ test('C19 the rollback restores the original state, then forward again', async (
   // Leave the database protected — the state the rest of the suite should
   // run against, and the state Phase 0 is meant to deliver.
   await db.query(MIG_SQL);
-  assert.equal(await deltypeCount('r'), 49);
+  assert.equal(await deltypeCount('r'), OWNERSHIP);
 });
 
 // ── C20-C23  DELETE /api/profiles ──────────────────────────────────
@@ -531,6 +544,187 @@ test('C23 no API route can remove a user or a profile', async () => {
   assert.equal(r.status, 409);
   const { rows } = await db.query('SELECT count(*)::int AS n FROM profiles WHERE id = $1', [uid]);
   assert.equal(rows[0].n, 1);
+});
+
+// ── C24-C27  the guard names a gap instead of absorbing it ─────────
+//
+// Every one of these runs inside a transaction that is rolled back, so the
+// database is left protected for the tests that follow.
+//
+// The earlier version of this migration asserted "at least 49 RESTRICT and
+// zero CASCADE". C24 is the state that satisfied that assertion while
+// leaving a table completely unprotected, which is why the file now requires
+// each (table, column) pair by name.
+async function sandbox(fn) {
+  await db.query('BEGIN');
+  try { await fn(); } finally { await db.query('ROLLBACK'); }
+}
+
+async function refuses(sql, mustMention) {
+  try {
+    await db.query(sql);
+    return { threw: false, message: '' };
+  } catch (err) {
+    const msg = String(err.message || '');
+    for (const m of mustMention) {
+      assert.ok(msg.includes(m), 'the refusal must name ' + m + ', got: ' + msg);
+    }
+    return { threw: true, message: msg };
+  }
+}
+
+test('C24 a required ownership key that was DROPPED is named, not counted over', async () => {
+  await sandbox(async () => {
+    // Drop one required key and add an unrelated RESTRICT key to users(id),
+    // so the total is unchanged: "at least 49 RESTRICT, zero CASCADE" is
+    // still literally true while the payments ledger has no protection.
+    await db.query('ALTER TABLE payments DROP CONSTRAINT payments_user_id_fkey');
+    await db.query(`ALTER TABLE bank_accounts ADD COLUMN probe_user_id UUID
+                      REFERENCES users(id) ON DELETE RESTRICT`);
+    assert.ok((await deltypeCount('r')) >= 49, 'the old count-based guard would pass here');
+    assert.equal(await deltypeCount('c'), 0, 'and nothing is left CASCADE');
+
+    const r = await refuses(MIG_SQL, ['payments.user_id', 'Nothing was changed']);
+    assert.ok(r.threw, 'the migration must refuse a schema with a required key missing');
+  });
+  assert.equal(await deltypeCount('c'), 0, 'the database is still protected afterwards');
+});
+
+test('C25 the rollback refuses the same hole', async () => {
+  await sandbox(async () => {
+    await db.query('ALTER TABLE purchases DROP CONSTRAINT purchases_user_id_fkey');
+    await db.query(`ALTER TABLE bank_accounts ADD COLUMN probe_user_id UUID
+                      REFERENCES users(id) ON DELETE RESTRICT`);
+    const r = await refuses(ROLLBACK_SQL, ['purchases.user_id', 'Nothing was changed']);
+    assert.ok(r.threw, 'the rollback must refuse a schema it does not recognise');
+  });
+});
+
+test('C26 a required key quietly turned SET NULL is refused', async () => {
+  await sandbox(async () => {
+    // SET NULL is the dangerous near-miss: a user delete would succeed and
+    // orphan every vendor row instead of being refused. It is not CASCADE,
+    // so a CASCADE-only check would not see it either.
+    await db.query('ALTER TABLE vendors DROP CONSTRAINT vendors_user_id_fkey');
+    await db.query(`ALTER TABLE vendors ADD CONSTRAINT vendors_user_id_fkey
+                      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL`);
+    const r = await refuses(MIG_SQL, ['vendors.user_id']);
+    assert.ok(r.threw, 'an ownership key that is neither CASCADE nor RESTRICT is a gap');
+  });
+});
+
+test('C27 a half-converted schema is refused before anything is altered', async () => {
+  await sandbox(async () => {
+    await db.query(ROLLBACK_SQL);
+    await db.query('ALTER TABLE customers DROP CONSTRAINT customers_user_id_fkey');
+    await db.query(`ALTER TABLE customers ADD CONSTRAINT customers_user_id_fkey
+                      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE RESTRICT`);
+    const r = await refuses(MIG_SQL, ['half-converted', 'Nothing was changed']);
+    assert.ok(r.threw, 'a hand-converted subset must not be completed silently');
+  });
+});
+
+// ── C28-C29  migration order does not matter ───────────────────────
+//
+// The two files can be applied in either order. The manifest fixes one
+// order, but the manifest must not be the only reason a safety migration
+// passes: a production database restored from a backup, or an operator
+// applying one file by hand, can present either sequence.
+const BANK_SQL = fs.readFileSync(path.join(__dirname, '..', 'db', 'migrations',
+  'migration_bank_accounts.sql'), 'utf8');
+
+// Puts the schema back to its pre-bank-accounts, pre-protection shape:
+// no bank_accounts table, no new payments columns, every ownership key
+// CASCADE. Only ever called inside a transaction that is rolled back.
+async function unwindToPreMigration() {
+  await db.query(`ALTER TABLE payments DROP COLUMN bank_account_id,
+                  DROP COLUMN client_token, DROP COLUMN client_seq`);
+  await db.query('DROP TABLE bank_accounts');
+  await db.query(ROLLBACK_SQL);
+}
+
+test('C28 order A: cascade protection, then bank accounts', async () => {
+  await sandbox(async () => {
+    await unwindToPreMigration();
+    assert.equal(await deltypeCount('r'), 0, 'starting from the unprotected shape');
+    const before = await deltypeCount('c');
+    assert.equal(before, 49, 'the 49 required keys, all CASCADE, with no bank_accounts yet');
+
+    await db.query(MIG_SQL);
+    assert.equal(await deltypeCount('c'), 0, 'all 49 converted');
+    await db.query(BANK_SQL);
+
+    assert.equal(await deltypeCount('c'), 0, 'the new table did not reintroduce a cascade');
+    assert.equal(await deltypeCount('r'), 50, 'its own key is RESTRICT from its CREATE TABLE');
+  });
+});
+
+test('C29 order B: bank accounts, then cascade protection', async () => {
+  await sandbox(async () => {
+    await unwindToPreMigration();
+    await db.query(BANK_SQL);
+    // The mixture a naive required-set would choke on: one RESTRICT key
+    // already present while all 49 required keys are still CASCADE.
+    assert.equal(await deltypeCount('r'), 1, 'bank_accounts.user_id only');
+    assert.equal(await deltypeCount('c'), 49);
+
+    await db.query(MIG_SQL);
+    assert.equal(await deltypeCount('c'), 0, 'converted, and the pre-existing RESTRICT key was no obstacle');
+    assert.equal(await deltypeCount('r'), 50);
+  });
+});
+
+// ── C30  the bank-accounts migration preserves what is already there ─
+test('C30 existing payments and purchase balances survive the bank-accounts migration', async () => {
+  await sandbox(async () => {
+    await unwindToPreMigration();
+
+    const uid = await newUser({ withProfile: false });
+    const { rows: pur } = await db.query(
+      `INSERT INTO purchases (user_id, vendor_name, purchase_number, purchase_date,
+         taxable_amount, gst_percentage, gst_amount, total_amount, supply_type,
+         payment_status, amount_paid)
+       VALUES ($1,'Legacy Traders','PUR-C30','2026-01-15',10000,18,1800,11800,
+         'intrastate','partial',5000) RETURNING id`, [uid]);
+    const pid = pur[0].id;
+
+    // Two payments written in the PRE-migration shape: no bank_account_id,
+    // no client_token, no client_seq, because those columns do not exist yet.
+    for (const [amt, method, date, note] of [
+      [3000, 'cash', '2026-01-16', 'part one'],
+      [2000, 'cheque', '2026-01-20', 'part two']
+    ]) {
+      await db.query(
+        `INSERT INTO payments (user_id, invoice_id, invoice_type, amount, method,
+           payment_date, note) VALUES ($1,$2,'purchase',$3,$4,$5,$6)`,
+        [uid, pid, amt, method, date, note]);
+    }
+
+    const snap = async () => {
+      const p = await db.query(
+        `SELECT id, amount::text, method, payment_date::text, note
+           FROM payments WHERE invoice_id = $1 ORDER BY payment_date`, [pid]);
+      const h = await db.query(
+        'SELECT payment_status, amount_paid::text, total_amount::text FROM purchases WHERE id = $1', [pid]);
+      return JSON.stringify({ payments: p.rows, purchase: h.rows });
+    };
+
+    const before = await snap();
+    await db.query(BANK_SQL);
+    const after = await snap();
+
+    assert.equal(after, before,
+      'the migration is additive: not one payment amount, method, date, note or '
+      + 'purchase balance may differ after it runs');
+
+    // And the new columns arrived NULL on the historical rows rather than
+    // being backfilled with a guess.
+    const { rows } = await db.query(
+      `SELECT count(*)::int AS n FROM payments
+        WHERE invoice_id = $1 AND bank_account_id IS NULL
+          AND client_token IS NULL AND client_seq IS NULL`, [pid]);
+    assert.equal(rows[0].n, 2, 'both historical payments carry NULL in every new column');
+  });
 });
 
 test('teardown', async () => {

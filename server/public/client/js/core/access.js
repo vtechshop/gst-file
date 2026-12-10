@@ -178,6 +178,18 @@ const MODULE_LINKS = [
     label: 'Party History',
     // Read as a third ledger, beside the two it extends.
     after: ['customer-ledger.html', 'vendor-ledger.html', 'reports.html']
+  },
+  {
+    // The accounts the business pays suppliers from. Registered under the
+    // adminOnly `settings` module in shared/access-modules.js, so
+    // applySidebar() hides this for anyone who is not an admin -- which is
+    // why addModuleLinks() must keep running BEFORE applySidebar().
+    href: 'bank-accounts.html',
+    icon: 'fas fa-building-columns',
+    label: 'Bank Accounts',
+    // Sits beside the vendor-facing pages, because choosing which account
+    // paid a supplier is what the page exists for.
+    after: ['vendors.html', 'vendor-ledger.html', 'purchase-list.html']
   }
 ];
 

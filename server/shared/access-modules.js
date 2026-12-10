@@ -85,11 +85,65 @@
       api: ['/reports'] },
 
     // ── Admin only. No actions: not grantable, by design. ──
-    { key: 'settings', label: 'Company & GST Settings', adminOnly: true, pages: [],
-      api: ['/profiles', '/uploads', '/backup', '/import_mappings', '/gst'] },
+    // Bank Accounts lives here rather than in a module of its own: the
+    // accounts the business pays suppliers from are company settings, so
+    // creating, editing and deactivating one stays with the Admin, and
+    // bank-accounts.html is an Admin page.
+    //
+    // READING the list is the one exception, because a payment has to name
+    // the account the money left from and the picker cannot be built
+    // without it. See API_READ_EXCEPTIONS below; every method other than
+    // GET on /bank_accounts is still Admin-only.
+    { key: 'settings', label: 'Company & GST Settings', adminOnly: true,
+      pages: ['bank-accounts.html'],
+      api: ['/profiles', '/uploads', '/backup', '/import_mappings', '/gst', '/bank_accounts'] },
     { key: 'employees', label: 'Employee Management', adminOnly: true, pages: ['employees.html'],
       api: ['/employees'] }
   ];
+
+  // ── Read-only exceptions ────────────────────────────────────────────
+  //
+  // An Admin-only API path that a GRANTED module may nonetheless READ.
+  //
+  // One entry: /bank_accounts, readable by anyone who can view Payments &
+  // Receipts. Without it an employee granted Payments could record cash and
+  // cheque but not a bank transfer, because the server refused them the list
+  // the account picker is built from -- a permission they had been given,
+  // blocked by one they had not, with nothing on screen to explain it.
+  //
+  // Narrow on purpose, and narrow in three ways: it applies only to GET and
+  // HEAD, only to the prefixes listed here, and it grants only `view` on the
+  // owning module. It is not a general "admin-only unless" mechanism. A
+  // POST, PATCH or DELETE on /bank_accounts is untouched by it, and so is
+  // the bank-accounts.html page, which stays an Admin page because it is
+  // where accounts are created and deactivated.
+  //
+  // Declared in THIS file, with the modules, rather than inside
+  // middleware/access.js, for the reason the file exists: this is the one
+  // registry both sides load, so anyone reading the permission rules sees
+  // the exception instead of discovering it in the middleware. The browser
+  // does not currently need to consult it -- the account pickers simply
+  // attempt the read and say "unavailable" if it is refused -- but if a
+  // page ever has to decide in advance, the fact is already here and
+  // cannot drift from what the server enforces.
+  const API_READ_EXCEPTIONS = [
+    { prefix: '/bank_accounts', module: 'payments' }
+  ];
+
+  // Which module's `view` permits this request, if it is a read of an
+  // excepted path. null for every other method and every other path -- and
+  // null means "no exception applies", never "allowed".
+  function readExceptionModule(method, pathname) {
+    const m = String(method || '').toUpperCase();
+    if (m !== 'GET' && m !== 'HEAD') return null;
+    const p = String(pathname || '');
+    for (const e of API_READ_EXCEPTIONS) {
+      if (p === e.prefix || p.startsWith(e.prefix + '/') || p.startsWith(e.prefix + '?')) {
+        return e.module;
+      }
+    }
+    return null;
+  }
 
   // ── /api/documents: one shared router, thirteen document types ──────
   //
@@ -243,6 +297,8 @@
   return {
     ACCESS_DOCUMENT_TYPE_MODULE: DOCUMENT_TYPE_MODULE,
     accessDocumentRequirement: documentRequirement,
+    ACCESS_API_READ_EXCEPTIONS: API_READ_EXCEPTIONS,
+    accessReadExceptionModule: readExceptionModule,
     ACCESS_ACTIONS: ACTIONS,
     ACCESS_MODULES: MODULES,
     ACCESS_GRANTABLE: GRANTABLE,

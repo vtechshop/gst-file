@@ -37,6 +37,7 @@ process.env.JWT_SECRET = process.env.JWT_SECRET || 'employee-test-secret';
 
 const { Client } = require('pg');
 const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
 const net = require('net');
 const { spawn } = require('child_process');
 
@@ -626,6 +627,135 @@ test('E26 an Admin cannot manage another Admin\'s employees', async () => {
   }
   const { rows } = await db.query('SELECT full_name FROM employee_accounts WHERE id = $1', [EMP1]);
   assert.equal(rows[0].full_name, 'Sales Sam', 'and nothing changed');
+});
+
+// ── E27-E29  reading bank accounts without being an Admin ───────────
+//
+// Bank Accounts are company settings: an employee may not create, rename or
+// deactivate one, and bank-accounts.html stays an Admin page. But a payment
+// has to NAME the account the money left from, so Payments & Receipts
+// carries one narrow exception — a GET of /bank_accounts — without which an
+// employee granted Payments could record cash and cheque but not a bank
+// transfer: a permission they were given, blocked by one they were not.
+//
+// See API_READ_EXCEPTIONS in shared/access-modules.js.
+
+// A fresh employee of Admin A, signed in and past the temporary password.
+// These tests do not reuse EMP1: E24 resets its password, which revokes
+// every session it had, and a test that depends on that ordering is a test
+// that breaks for an unrelated reason.
+let empSeq = 0;
+async function signedInEmployee(fullName, permissions) {
+  empSeq += 1;
+  const made = await api('POST', '/api/employees', {
+    token: TOK_A,
+    body: { full_name: fullName, mobile: '98765100' + empSeq, email: 'emp' + empSeq + '@scratch.test' }
+  });
+  assert.equal(made.status, 201, 'employee created: ' + JSON.stringify(made.body));
+  const code = made.body.employee.employee_code;
+
+  // Past the temporary password without signing in. By the time the suite
+  // reaches here the login endpoint is rate-limited, and the first-login
+  // dance is E9/E10's subject, not this one's — these three tests are about
+  // module permissions. Both writes are fixture setup on the scratch
+  // database, and the token is minted exactly as routes/auth.js:53 does
+  // (sub + the account's CURRENT session_epoch), so the real auth
+  // middleware still verifies it.
+  await db.query(
+    'UPDATE users SET must_change_password = false WHERE upper(employee_code) = upper($1)', [code]);
+  const { rows } = await db.query(
+    'SELECT id, session_epoch FROM users WHERE upper(employee_code) = upper($1)', [code]);
+  const token = jwt.sign(
+    { sub: rows[0].id, epoch: rows[0].session_epoch || 0 },
+    process.env.JWT_SECRET, { expiresIn: '1h' });
+
+  if (permissions) {
+    const g = await api('PATCH', '/api/employees/' + made.body.employee.id, {
+      token: TOK_A, body: { permissions }
+    });
+    assert.equal(g.status, 200, 'permissions granted: ' + JSON.stringify(g.body));
+    assert.deepEqual(g.body.permissions, permissions);
+  }
+
+  // The fixture is only worth anything if the server accepts the token.
+  const me = await api('GET', '/api/auth/me', { token });
+  assert.equal(me.status, 200, 'the minted employee token is accepted');
+  assert.equal(me.body.user.role, 'employee', 'and it is an employee, not an Admin');
+  return { id: made.body.employee.id, token };
+}
+
+let BANKER, ACCOUNT_ID;
+
+test('E27 an employee granted Payments can READ the bank accounts', async () => {
+  const acct = await db.query(
+    `INSERT INTO bank_accounts (user_id, nickname, bank_name, account_holder,
+       account_number, ifsc, is_active)
+     VALUES ($1,'Ops Current','State Bank','Acme Traders','123456789012','SBIN0001234',true)
+     RETURNING id`, [ADMIN_A]);
+  ACCOUNT_ID = acct.rows[0].id;
+
+  // With no permissions at all, still refused: the exception opens a read to
+  // a GRANTED module, not to every signed-in employee.
+  BANKER = await signedInEmployee('Payments Pat', null);
+  const before = await api('GET', '/api/bank_accounts', { token: BANKER.token });
+  assert.equal(before.status, 403, 'no Payments permission, no read');
+
+  const g = await api('PATCH', '/api/employees/' + BANKER.id, {
+    token: TOK_A, body: { permissions: { payments: ['view', 'create'] } }
+  });
+  assert.equal(g.status, 200, JSON.stringify(g.body));
+
+  const list = await api('GET', '/api/bank_accounts', { token: BANKER.token });
+  assert.equal(list.status, 200, 'the picker can be built: ' + JSON.stringify(list.body));
+  const rows = Array.isArray(list.body) ? list.body : (list.body && list.body.data) || [];
+  assert.ok(rows.some(r => r.id === ACCOUNT_ID),
+    "and it is the EMPLOYER's account that comes back");
+});
+
+test('E28 but only a read — every write is still Admin-only', async () => {
+  const made = await api('POST', '/api/bank_accounts', {
+    token: BANKER.token,
+    body: { nickname: 'Smuggled', bank_name: 'X', account_number: '999988887777' }
+  });
+  assert.equal(made.status, 403, 'an employee cannot add an account');
+  assert.equal(errOf(made).code, 'admin_only');
+
+  const edited = await api('PATCH', '/api/bank_accounts?eq_id=' + ACCOUNT_ID, {
+    token: BANKER.token, body: { nickname: 'Renamed By Employee' }
+  });
+  assert.equal(edited.status, 403, 'nor rename one');
+  assert.equal(errOf(edited).code, 'admin_only');
+
+  const off = await api('PATCH', '/api/bank_accounts?eq_id=' + ACCOUNT_ID, {
+    token: BANKER.token, body: { is_active: false }
+  });
+  assert.equal(off.status, 403, 'nor deactivate one');
+
+  const gone = await api('DELETE', '/api/bank_accounts?eq_id=' + ACCOUNT_ID, { token: BANKER.token });
+  assert.equal(gone.status, 403, 'nor delete one');
+
+  // The assertions that matter: nothing changed, nothing was added.
+  const { rows: after } = await db.query(
+    'SELECT nickname, is_active FROM bank_accounts WHERE id = $1', [ACCOUNT_ID]);
+  assert.equal(after[0].nickname, 'Ops Current', 'unchanged by the refused edits');
+  assert.equal(after[0].is_active, true, 'and still active, so it is still payable from');
+  const { rows: count } = await db.query(
+    'SELECT count(*)::int AS n FROM bank_accounts WHERE user_id = $1', [ADMIN_A]);
+  assert.equal(count[0].n, 1, 'the refused POST added nothing');
+});
+
+test('E29 the read exception opens nothing else that is Admin-only', async () => {
+  // The exception is a short list of path prefixes, not a rule about
+  // admin-only modules, and it applies only to GET. Everything else that
+  // was refused must be exactly as refused with Payments granted.
+  for (const url of ['/api/profiles', '/api/import_mappings', '/api/employees', '/api/backup']) {
+    const r = await api('GET', url, { token: BANKER.token });
+    assert.equal(r.status, 403, url + ' is still refused with Payments granted');
+  }
+  // A longer path that merely begins with the excepted one is not swept in.
+  const near = await api('GET', '/api/bank_accounts_secret', { token: BANKER.token });
+  assert.ok(near.status === 403 || near.status === 404,
+    'a path that only starts with the prefix is not covered, got ' + near.status);
 });
 
 test('teardown', async () => {

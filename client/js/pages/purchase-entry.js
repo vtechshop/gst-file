@@ -44,13 +44,17 @@ async function initPurchaseEntry() {
       } catch {}
       sessionStorage.removeItem('prefill_vendor');
     }
-    // The opening Payment Status. The markup selects it too; doing it here
-    // as well means the page cannot open on one thing and Reset return to
-    // another, and it draws the preview (Amount Paid, Remaining Balance,
-    // status badge) straight away instead of leaving it blank until the
-    // first item is added.
-    setPurchValue('purchPaymentStatus', PURCHASE_NEW_PAYMENT_STATUS);
-    onPurchPaymentStatusChange();
+    // The opening payment row, and the preview (Amount Paid, Remaining
+    // Balance, status badge) drawn straight away rather than left blank
+    // until the first item is added. Doing it here as well as in
+    // clearPurchaseFormFields() means the page cannot open on one thing
+    // and Reset return to another.
+    //
+    // Accounts first: a row drawn before them has an empty picker, and
+    // loadPurchBankAccounts() would have to refill it. Only a new purchase
+    // needs them — editing one shows what it recorded and offers no picker.
+    await loadPurchBankAccounts();
+    resetPurchPaymentRows();
     document.getElementById('purchVendorName')?.focus();
   }
 
@@ -276,50 +280,332 @@ async function saveVendorFromPurchaseForm() {
   return true;
 }
 
-// What Payment Status a NEW purchase opens on.
+// ── Payment (to vendor) section — new-purchase only ────────────────
 //
-// Paid in Full, because a purchase from a supplier is usually settled when
-// it is entered - Unpaid meant changing this field on nearly every entry.
+// One purchase, as many payment entries as it actually took: cash out of
+// the drawer, a transfer from one account, the rest from a second. That is
+// ONE act of paying, so the rows below are posted together through
+// record-many and the server writes every one of them or none — see
+// savePurchase() and server/src/routes/payments.js.
 //
-// Nothing downstream needed teaching: 'paid' already MEANS the whole Grand
-// Total, both in the preview (computePaymentPreview() in payments.js) and in
-// what Save records (savePurchase() below). The amount is derived from the
-// total every time it is read, never stored, so adding a product or editing
-// a quantity, rate, GST % or transport charge moves the Amount Paid with it
-// and the Remaining Balance stays 0.00 - there is no copy of the figure to
-// fall out of step. Typing a figure by hand only has meaning under
-// 'partial', which is the one status that reads the input.
+// There is deliberately no Payment Status dropdown any more. The status is
+// DERIVED from the rows: nothing entered is Unpaid, part of the Grand Total
+// is Partially Paid, the whole Grand Total is Paid in Full. A dropdown that
+// can disagree with the payments beneath it is a second source of truth,
+// and the one that disagrees is the one that gets filed.
+//
+// A new purchase still opens Paid in Full, which is how a supplier bill is
+// usually settled — that is what the first row's amount following the
+// Grand Total means (see syncPurchAutoPaymentRows()). It follows the total
+// rather than storing a copy of it, so adding a product or editing a
+// quantity, rate, GST % or transport charge moves the amount with it and
+// the Remaining Balance stays 0.00. Typing in that box takes it over; from
+// then on it is a figure the person entered and nothing rewrites it.
 //
 // This applies to a new purchase ONLY. An existing purchase hides these
-// fields entirely and shows what it was saved with - see
+// fields entirely and shows what it was saved with — see
 // loadPurchaseForEdit() and setPurchPaymentSectionMode(false, ...).
-const PURCHASE_NEW_PAYMENT_STATUS = 'paid';
+// Further payments on a saved purchase are recorded from Purchase List,
+// which has the real ledger behind it.
 
-// ── Payment (to vendor) section — new-purchase only, mirrors Invoice
-// Entry's Payment section exactly; editing an existing purchase's
-// payments happens on Purchase List (see loadPurchaseForEdit() below) ──
-function onPurchPaymentStatusChange() {
-  const status = document.getElementById('purchPaymentStatus')?.value;
-  const show = status === 'partial';
-  document.getElementById('purchPaymentAmountGroup')?.classList.toggle('collapsed', !show);
-  document.getElementById('purchPaymentDetailGroup')?.classList.toggle('collapsed', !show);
-  ['purchPaymentAmount','purchPaymentDate','purchPaymentMode','purchPaymentReference','purchPaymentNote'].forEach(id => {
-    const el = document.getElementById(id); if (el) el.disabled = !show;
+// Matches MAX_ENTRIES in server/src/routes/payments.js. The server refuses
+// more; saying so here means the refusal is not a surprise at Save.
+const PURCH_PAYMENT_MAX_ROWS = 50;
+
+// The accounts the business pays FROM, read once per page. `null` means the
+// read FAILED, which is not the same as "you have no accounts": an empty
+// picker reads as "set one up" and invites someone to re-enter accounts
+// they already have, so the pickers say "Accounts unavailable" instead.
+let purchBankAccounts = null;
+let purchBankAccountsFailed = false;
+let purchPayRowSeq = 0;
+
+// One token for one submission, kept until that purchase is filed. A retry
+// after a timeout carries the SAME token, which is how the server knows it
+// is the same payment and files nothing twice — see newPaymentToken() and
+// resolveIdempotency() in server/src/routes/payments.js.
+let purchPaymentSubmissionToken = null;
+function purchPaymentToken() {
+  if (!purchPaymentSubmissionToken) purchPaymentSubmissionToken = newPaymentToken();
+  return purchPaymentSubmissionToken;
+}
+
+async function loadPurchBankAccounts() {
+  const list = await loadActiveBankAccounts();
+  purchBankAccountsFailed = (list === null);
+  purchBankAccounts = list || [];
+  // Rows already drawn get the accounts they were drawn without, keeping
+  // whatever each one had selected.
+  purchPaymentRows().forEach((tr) => {
+    const sel = tr.querySelector('.purch-pay-bank');
+    if (sel) fillPurchBankSelect(sel, sel.value);
   });
-  if (!show) {
-    ['purchPaymentAmount','purchPaymentReference','purchPaymentNote'].forEach(id => setPurchValue(id, ''));
-    setPurchValue('purchPaymentDate', '');
-    setPurchValue('purchPaymentMode', 'cash');
-  } else {
-    if (!getPurchText('purchPaymentDate')) setPurchValue('purchPaymentDate', toISO(new Date()));
-  }
   renderPurchPaymentPreview();
+}
+
+function purchPaymentRows() {
+  return Array.from(document.querySelectorAll('#purchPayBody tr.purch-pay-row'));
+}
+
+// Options are built as DOM nodes rather than markup: a nickname is free
+// text, and a quote or a < in one would otherwise break the row it is in.
+function fillPurchBankSelect(sel, selectedId) {
+  sel.innerHTML = '';
+  sel.appendChild(new Option(purchBankAccountsFailed ? 'Accounts unavailable' : '— None —', ''));
+  (purchBankAccounts || []).forEach((a) => { sel.appendChild(new Option(bankAccountLabel(a), a.id)); });
+  const keep = selectedId && Array.from(sel.options).some((o) => o.value === selectedId);
+  sel.value = keep ? selectedId : '';
+}
+
+// The same six methods the server accepts (METHODS in routes/payments.js),
+// named from the one place every list already names them.
+function fillPurchMethodSelect(sel, selectedMethod) {
+  sel.innerHTML = '';
+  Object.keys(PAYMENT_METHOD_LABELS).forEach((key) => {
+    sel.appendChild(new Option(PAYMENT_METHOD_LABELS[key], key));
+  });
+  sel.value = PAYMENT_METHOD_LABELS[selectedMethod] ? selectedMethod : 'cash';
+}
+
+// Cash is never paid from a bank account and the server refuses one on it.
+// A bank transfer must name the account it left, and so must a cheque — a
+// cheque is drawn ON an account, and one that cannot say which cannot be
+// reconciled when it clears. UPI, card and other may name one or not.
+//
+// The cheque number and date cells follow the same rule: required for a
+// cheque, disabled and cleared for everything else, so a method changed
+// after typing cannot leave a stray cheque number on a cash row (which the
+// server refuses, and the database refuses behind it).
+function applyPurchPaymentRowMethod(tr) {
+  const method = tr.querySelector('.purch-pay-method')?.value || 'cash';
+  const bank = tr.querySelector('.purch-pay-bank');
+  const isCheque = method === 'cheque';
+
+  const chequeNo = tr.querySelector('.purch-pay-cheque-no');
+  const chequeDate = tr.querySelector('.purch-pay-cheque-date');
+  [chequeNo, chequeDate].forEach((el) => {
+    if (!el) return;
+    el.disabled = !isCheque;
+    if (!isCheque) el.value = '';
+    el.title = isCheque ? 'Required for a cheque.' : 'Only used for a cheque payment.';
+  });
+
+  if (!bank) return;
+  const forbidden = method === 'cash';
+  bank.disabled = forbidden;
+  if (forbidden) bank.value = '';
+  bank.title = forbidden
+    ? 'Cash is not paid from a bank account.'
+    : method === 'bank_transfer'
+      ? 'A bank transfer must name the account it was paid from.'
+      : isCheque
+        ? 'A cheque must name the account it is drawn on.'
+        : 'Optional for this method.';
+}
+
+// One cell, holding one control.
+function purchPayCell(tr, child, className) {
+  const td = document.createElement('td');
+  if (className) td.className = className;
+  if (child) td.appendChild(child);
+  tr.appendChild(td);
+  return td;
+}
+
+// Built as DOM nodes with their handlers assigned directly, rather than as
+// a string of markup: nothing in a row is interpolated into HTML, so a
+// nickname or a reference carrying a quote cannot break the row it is in.
+function purchPayControl(tag, className, props) {
+  const el = document.createElement(tag);
+  el.className = className;
+  Object.keys(props || {}).forEach((k) => {
+    if (k === 'aria') el.setAttribute('aria-label', props[k]);
+    else el[k] = props[k];
+  });
+  return el;
+}
+
+// `prefill` is { date, method, bankAccountId, reference, amount, auto }.
+// `auto` marks the amount as following the Grand Total — only the opening
+// row sets it, and typing in the box clears it.
+function addPurchPaymentRow(prefill) {
+  const body = document.getElementById('purchPayBody');
+  if (!body) return null;
+  if (purchPaymentRows().length >= PURCH_PAYMENT_MAX_ROWS) {
+    showToast('One purchase can record up to ' + PURCH_PAYMENT_MAX_ROWS + ' payments.', 'warning');
+    return null;
+  }
+  const p = prefill || {};
+  document.getElementById('purchPayEmptyRow')?.remove();
+
+  const tr = document.createElement('tr');
+  tr.className = 'purch-pay-row';
+  tr.dataset.payRow = String(++purchPayRowSeq);
+
+  const dateEl = purchPayControl('input', 'form-control purch-pay-date',
+    { type: 'date', aria: 'Payment date', onchange: () => renderPurchPaymentPreview() });
+  const methodEl = purchPayControl('select', 'form-control purch-pay-method',
+    { aria: 'Payment method', onchange: (e) => onPurchPaymentMethodChange(e?.target || methodEl) });
+  const bankEl = purchPayControl('select', 'form-control purch-pay-bank',
+    { aria: 'Bank account paid from', onchange: () => renderPurchPaymentPreview() });
+  const chequeNoEl = purchPayControl('input', 'form-control purch-pay-cheque-no',
+    { type: 'text', maxLength: 50, placeholder: 'Cheque no.', aria: 'Cheque number',
+      onchange: () => renderPurchPaymentPreview() });
+  const chequeDateEl = purchPayControl('input', 'form-control purch-pay-cheque-date',
+    { type: 'date', aria: 'Cheque date', onchange: () => renderPurchPaymentPreview() });
+  const refEl = purchPayControl('input', 'form-control purch-pay-reference',
+    { type: 'text', maxLength: 60, placeholder: 'UTR / cheque no.', aria: 'Payment reference',
+      onchange: () => renderPurchPaymentPreview() });
+  const amtEl = purchPayControl('input', 'form-control text-right purch-pay-amount',
+    { type: 'number', step: '0.01', min: '0', aria: 'Payment amount',
+      oninput: (e) => onPurchPaymentAmountInput(e?.target || amtEl) });
+  const delEl = purchPayControl('button', 'btn-icon',
+    { type: 'button', title: 'Remove this payment', aria: 'Remove this payment',
+      innerHTML: '<i class="fas fa-trash"></i>', onclick: (e) => removePurchPaymentRow(e?.target || delEl) });
+
+  purchPayCell(tr, dateEl);
+  purchPayCell(tr, methodEl);
+  purchPayCell(tr, bankEl);
+  // Two controls in one cell rather than two columns: they are one fact
+  // about one cheque, and the grid is already wide.
+  const chequeTd = purchPayCell(tr, chequeNoEl);
+  chequeTd.appendChild(chequeDateEl);
+  purchPayCell(tr, refEl);
+  purchPayCell(tr, amtEl);
+  purchPayCell(tr, delEl, 'text-right');
+  body.appendChild(tr);
+
+  fillPurchMethodSelect(methodEl, p.method || 'cash');
+  fillPurchBankSelect(bankEl, p.bankAccountId || '');
+  // Dated the purchase itself by default, not today: a bill entered a few
+  // days late was paid on its own date, and the ledger should say so.
+  dateEl.value = p.date || getPurchText('purchDate') || toISO(new Date());
+  refEl.value = p.reference || '';
+  chequeNoEl.value = p.chequeNumber || '';
+  chequeDateEl.value = p.chequeDate || '';
+  if (p.auto) amtEl.dataset.auto = '1';
+  if (p.amount > 0) amtEl.value = round2(p.amount).toFixed(2);
+  applyPurchPaymentRowMethod(tr);
+  renderPurchPaymentPreview();
+  return tr;
+}
+
+function removePurchPaymentRow(btn) {
+  btn?.closest('tr.purch-pay-row')?.remove();
+  renderPurchPaymentPlaceholder();
+  renderPurchPaymentPreview();
+}
+
+function onPurchPaymentMethodChange(sel) {
+  const tr = sel?.closest('tr.purch-pay-row');
+  if (tr) applyPurchPaymentRowMethod(tr);
+  renderPurchPaymentPreview();
+}
+
+// Typing takes the box over: it stops following the Grand Total from here
+// on, so the figure stays exactly what was entered.
+function onPurchPaymentAmountInput(el) {
+  if (el?.dataset) delete el.dataset.auto;
+  renderPurchPaymentPreview();
+}
+
+// Every row is removed, including the opening one. The table says what that
+// means rather than sitting empty, because "no rows" and "I have not
+// entered them yet" look identical otherwise.
+function clearPurchPaymentRows() {
+  const body = document.getElementById('purchPayBody');
+  if (body) body.innerHTML = '';
+  renderPurchPaymentPlaceholder();
+  renderPurchPaymentPreview();
+}
+
+function renderPurchPaymentPlaceholder() {
+  const body = document.getElementById('purchPayBody');
+  if (!body || purchPaymentRows().length) return;
+  document.getElementById('purchPayEmptyRow')?.remove();
+  const tr = document.createElement('tr');
+  tr.id = 'purchPayEmptyRow';
+  const td = document.createElement('td');
+  td.colSpan = 6;
+  td.className = 'text-muted-sm fs-12';
+  td.textContent = 'No payments entered — this purchase will be saved as Unpaid.';
+  tr.appendChild(td);
+  body.appendChild(tr);
+}
+
+// What a new purchase opens with: one row for the whole Grand Total, paid
+// in cash, dated the purchase. A fresh submission token goes with it, so
+// the payments filed for the last purchase can never be mistaken for a
+// retry of this one.
+function resetPurchPaymentRows() {
+  purchPaymentSubmissionToken = null;
+  const body = document.getElementById('purchPayBody');
+  if (body) body.innerHTML = '';
+  addPurchPaymentRow({ method: 'cash', auto: true });
+  renderPurchPaymentPlaceholder();
+  renderPurchPaymentPreview();
+}
+
+// Fills the remaining balance into a row, so settling a bill is one click
+// rather than reading the balance off the box above and typing it back in.
+// An empty last row is the one the person is standing on, so it is filled
+// instead of being left blank above a new one.
+function payPurchBalance() {
+  const total = +computePurchRollups().total_amount || 0;
+  if (!(total > 0)) { showToast('Add the products first — there is no balance to pay yet.', 'warning'); return; }
+  const remaining = round2(total - purchPaymentsEntered());
+  if (!(remaining > 0)) { showToast('The payments entered already cover the Grand Total.', 'warning'); return; }
+  const rows = purchPaymentRows();
+  const last = rows[rows.length - 1];
+  const lastAmt = last?.querySelector('.purch-pay-amount');
+  if (lastAmt && !(parseFloat(lastAmt.value) > 0)) {
+    delete lastAmt.dataset.auto;
+    lastAmt.value = remaining.toFixed(2);
+    renderPurchPaymentPreview();
+  } else {
+    addPurchPaymentRow({ amount: remaining });
+  }
+}
+
+// The sum of every row, in rupees. Rounded once at the end: adding paise
+// figures and rounding each one first is how a 20,000.00 total becomes
+// 19,999.99 and reads as Partially Paid.
+function purchPaymentsEntered() {
+  let sum = 0;
+  purchPaymentRows().forEach((tr) => { sum += parseFloat(tr.querySelector('.purch-pay-amount')?.value) || 0; });
+  return round2(sum);
+}
+
+// The opening row's amount follows the Grand Total: it holds what is left
+// after the rows that carry a figure someone actually typed. This is the
+// only place an amount box is written to on the page's behalf, and it stops
+// the moment the box is typed in (see onPurchPaymentAmountInput()).
+function syncPurchAutoPaymentRows(total) {
+  const rows = purchPaymentRows();
+  const autoInputs = [];
+  let typed = 0;
+  rows.forEach((tr) => {
+    const inp = tr.querySelector('.purch-pay-amount');
+    if (!inp) return;
+    if (inp.dataset.auto === '1') autoInputs.push(inp);
+    else typed += parseFloat(inp.value) || 0;
+  });
+  if (!autoInputs.length) return;
+  let remaining = round2(Math.max(0, (+total || 0) - typed));
+  autoInputs.forEach((inp) => {
+    inp.value = remaining > 0 ? remaining.toFixed(2) : '';
+    remaining = 0;     // one row carries the balance; any other reads empty
+  });
 }
 
 // ── Live payment preview (display only) ─────────────
 // Element map + thin wrappers over the shared helpers in js/payments.js —
 // the same ones Invoice Entry uses, so both pages behave identically by
 // construction rather than by two copies being kept in step by hand.
+//
+// getEntered() is what replaces Invoice Entry's status dropdown and single
+// amount field: this page has neither, and hands the shared helper the sum
+// of its rows instead. See paymentPreviewValues() in js/payments.js.
 const PURCHASE_PAYMENT_PREVIEW = {
   box: 'purchPaymentPreview',
   total: 'purchPreviewTotal',
@@ -327,26 +613,116 @@ const PURCHASE_PAYMENT_PREVIEW = {
   balance: 'purchPreviewBalance',
   status: 'purchPreviewStatus',
   error: 'purchPaymentAmountError',
-  statusField: 'purchPaymentStatus',
-  amountField: 'purchPaymentAmount',
-  amountLabel: 'Amount Paid',
-  getTotal: () => +computePurchRollups().total_amount || 0
+  amountLabel: 'Total payments',
+  getTotal: () => +computePurchRollups().total_amount || 0,
+  getEntered: () => purchPaymentsEntered()
 };
 
 function renderPurchPaymentPreview(grandTotal) {
-  renderPaymentPreview(PURCHASE_PAYMENT_PREVIEW, grandTotal);
+  const total = typeof grandTotal === 'number' ? grandTotal : PURCHASE_PAYMENT_PREVIEW.getTotal();
+  syncPurchAutoPaymentRows(total);
+  renderPaymentPreview(PURCHASE_PAYMENT_PREVIEW, total);
 }
 
+// One message at a time, in the same place the live over-payment error
+// appears, so a refused Save points at the row rather than only saying no.
+function showPurchPaymentError(message) {
+  const el = document.getElementById('purchPaymentAmountError');
+  if (el) { el.textContent = message; el.classList.remove('d-none'); }
+  showToast(message, 'error');
+}
+
+// A row with no amount and nothing else filled in is ignored — that is how
+// "I do not want this row" is said without having to remove it. A row with
+// a reference or an account but no amount was started and left, and is
+// refused rather than silently dropped.
+function purchPaymentRowIssue(tr, index) {
+  const amountRaw = (tr.querySelector('.purch-pay-amount')?.value || '').trim();
+  const amount = parseFloat(amountRaw);
+  const method = tr.querySelector('.purch-pay-method')?.value || 'cash';
+  const bank = tr.querySelector('.purch-pay-bank')?.value || '';
+  const ref = (tr.querySelector('.purch-pay-reference')?.value || '').trim();
+  const date = tr.querySelector('.purch-pay-date')?.value || '';
+  const label = 'Payment ' + (index + 1);
+  if (!(amount > 0)) {
+    if (!amountRaw && !bank && !ref) return null;
+    return label + ': enter an amount greater than ₹0.00, or remove the row.';
+  }
+  if (!date) return label + ': choose the date it was paid.';
+  if (method === 'bank_transfer' && !bank) {
+    return label + ': a bank transfer must name the bank account it was paid from.';
+  }
+  if (method === 'cash' && bank) return label + ': cash is not paid from a bank account.';
+  if (method === 'cheque') {
+    // All three are mandatory. Checked here so Save names the row, and
+    // again by the server and by the database behind it.
+    if (!bank) return label + ': a cheque must name the bank account it is drawn on.';
+    if (!(tr.querySelector('.purch-pay-cheque-no')?.value || '').trim()) {
+      return label + ': enter the cheque number.';
+    }
+    if (!(tr.querySelector('.purch-pay-cheque-date')?.value || '')) {
+      return label + ': enter the date written on the cheque.';
+    }
+  }
+  return null;
+}
+
+// Blocking check for Save, kept under the name savePurchase() already
+// calls. Row-level problems first (they name the row), then the sum
+// against the Grand Total through the same shared helper Invoice Entry
+// uses. The server enforces both again — this only avoids saving the
+// purchase and then failing its payments.
 function validatePurchPaymentAmount() {
+  const rows = purchPaymentRows();
+  for (let i = 0; i < rows.length; i++) {
+    const issue = purchPaymentRowIssue(rows[i], i);
+    if (issue) {
+      showPurchPaymentError(issue);
+      rows[i].querySelector('.purch-pay-amount')?.focus();
+      return false;
+    }
+  }
   return validatePaymentPreviewAmount(PURCHASE_PAYMENT_PREVIEW);
+}
+
+// Every row that carries an amount, in the shape recordManyPayments()
+// posts. Rows left blank are not entries and are not sent.
+function collectPurchPaymentEntries() {
+  const fallbackDate = getPurchText('purchDate') || toISO(new Date());
+  const entries = [];
+  purchPaymentRows().forEach((tr) => {
+    const amount = parseFloat(tr.querySelector('.purch-pay-amount')?.value);
+    if (!(amount > 0)) return;
+    const method = tr.querySelector('.purch-pay-method')?.value || 'cash';
+    const bankAccountId = method === 'cash' ? '' : (tr.querySelector('.purch-pay-bank')?.value || '');
+    // Only ever sent for a cheque. recordManyPayments() omits an empty one
+    // entirely, and the server refuses cheque detail on any other method.
+    const chequeNumber = method === 'cheque'
+      ? (tr.querySelector('.purch-pay-cheque-no')?.value || '').trim() : '';
+    const chequeDate = method === 'cheque'
+      ? (tr.querySelector('.purch-pay-cheque-date')?.value || '') : '';
+    entries.push({
+      chequeNumber,
+      chequeDate,
+      amount: round2(amount),
+      method,
+      date: tr.querySelector('.purch-pay-date')?.value || fallbackDate,
+      bankAccountId: bankAccountId || null,
+      referenceNumber: (tr.querySelector('.purch-pay-reference')?.value || '').trim(),
+      note: 'Recorded at purchase creation'
+    });
+  });
+  return entries;
 }
 
 // `saved` is the purchase being edited, when there is one: its own payment
 // figures, so the note states what this purchase actually recorded rather
 // than only naming its status. Read from the record, never recomputed.
 function setPurchPaymentSectionMode(editable, statusLabel, saved) {
+  // One wrapper now — the entry table, its buttons and the bank hint all
+  // live inside #purchPaymentEditableFields, so there is no second group
+  // to hide alongside it.
   document.getElementById('purchPaymentEditableFields')?.classList.toggle('d-none', !editable);
-  document.getElementById('purchPaymentDetailGroup')?.classList.toggle('d-none', !editable);
   // Same reasoning as Invoice Entry's: the preview is a before-Save aid, and
   // editing an existing purchase manages payments from Purchase List (which
   // has the real ledger), so it hides alongside the editable fields.
@@ -449,10 +825,11 @@ async function savePurchase() {
     showToast('Vendor GSTIN is invalid — correct it (or clear it) before saving.', 'error');
     return;
   }
-  // Amount Paid can't exceed the Grand Total. The inline error under the
-  // field is the live version of this same check. Only a brand-new
-  // purchase's form records a payment (see the wasNew block below), so
-  // that's the only case to gate — same as Invoice Entry.
+  // The payment rows: each one complete, and the total of them no more
+  // than the Grand Total. The inline error under the table is the live
+  // version of this same check. Only a brand-new purchase's form records
+  // payments (see the wasNew block below), so that's the only case to
+  // gate — same as Invoice Entry.
   if (wasNew && !validatePurchPaymentAmount()) return;
 
   if (!purchEditId) {
@@ -489,23 +866,24 @@ async function savePurchase() {
   const id = await savePurchaseWithItems('purchase', headerBase, purchEditId, user.id);
   if (!id) return;
 
-  // Initial payment, if the user marked one on the creation form — goes
-  // through the real payments ledger (same as Invoice Entry) so it shows
-  // up in Payment History rather than being a number with no record
-  // behind it. Only for a brand-new purchase; editing manages payments
-  // from Purchase List instead (see loadPurchaseForEdit()).
+  // The payments entered on the creation form — all of them, as ONE
+  // submission through the real payments ledger (same as Invoice Entry) so
+  // they show up in Payment History rather than being a number with no
+  // record behind it. record-many writes every entry or none, so a split
+  // across cash and two accounts cannot end up half filed; the token is
+  // the one generated for this form, so a retry after a timeout is
+  // recognised as the same payment and not filed twice.
+  //
+  // Only for a brand-new purchase; editing manages payments from Purchase
+  // List instead (see loadPurchaseForEdit()).
   if (wasNew) {
-    const payStatus = document.getElementById('purchPaymentStatus')?.value || 'unpaid';
-    if (payStatus !== 'unpaid') {
-      const rollups = computePurchRollups();
-      const amount = payStatus === 'paid' ? rollups.total_amount : (parseFloat(getPurchText('purchPaymentAmount')) || 0);
-      if (amount > 0) {
-        const method = payStatus === 'paid' ? 'cash' : (document.getElementById('purchPaymentMode')?.value || 'cash');
-        const payDate = payStatus === 'paid' ? purchDate : (getPurchText('purchPaymentDate') || purchDate);
-        const referenceNumber = payStatus === 'paid' ? '' : getPurchText('purchPaymentReference');
-        const note = payStatus === 'paid' ? 'Recorded at purchase creation' : (getPurchText('purchPaymentNote') || 'Recorded at purchase creation');
-        const payResult = await recordPayment('purchase', id, user.id, { amount, method, date: payDate, referenceNumber, note });
-        if (!payResult.ok) handleApiError(payResult.error, 'Purchase saved, but the payment could not be recorded');
+    const entries = collectPurchPaymentEntries();
+    if (entries.length) {
+      const payResult = await recordManyPayments('purchase', id, entries, purchPaymentToken());
+      if (!payResult.ok) {
+        handleApiError(payResult.error, entries.length === 1
+          ? 'Purchase saved, but the payment could not be recorded'
+          : 'Purchase saved, but the payments could not be recorded');
       }
     }
   }
@@ -546,10 +924,10 @@ function clearPurchaseFormFields() {
   populateGstCategorySelect('purchGstCategory');   // back to the default
   setPurchValue('purchDate', toISO(new Date()));
   setPurchValue('purchSupply', 'intrastate');
-  setPurchValue('purchPaymentStatus', PURCHASE_NEW_PAYMENT_STATUS);
-  ['purchPaymentAmount','purchPaymentDate','purchPaymentReference','purchPaymentNote'].forEach(id => setPurchValue(id, ''));
-  setPurchValue('purchPaymentMode', 'cash');
-  onPurchPaymentStatusChange();
+  // Back to one row for the whole Grand Total, with a NEW submission
+  // token: the payments just filed must never be mistaken for a retry of
+  // the next purchase's.
+  resetPurchPaymentRows();
   setPurchPaymentSectionMode(true);
   purchSelectedVendorId = null;
   purchEditId = null;

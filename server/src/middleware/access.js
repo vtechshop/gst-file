@@ -34,7 +34,7 @@
 const pool = require('../config/pool');
 const {
   accessModuleForApiPath, accessActionForMethod, accessAllows, accessDocumentRequirement,
-  ACCESS_MODULES
+  accessReadExceptionModule, ACCESS_MODULES
 } = require('../../shared/access-modules');
 
 const ADMIN_ONLY_MODULES = new Set(ACCESS_MODULES.filter(m => m.adminOnly).map(m => m.key));
@@ -278,6 +278,18 @@ function enforceModuleAccess(req, res, next) {
     }
     return next();
   }
+  // A READ of one of the few Admin-only paths that a granted module is
+  // allowed to see — today just /bank_accounts, for the account picker a
+  // payment needs. Checked before the module lookup below, because that
+  // lookup resolves /bank_accounts to `settings` and would refuse it.
+  //
+  // This cannot widen anything beyond a read: accessReadExceptionModule()
+  // answers null for every method but GET and HEAD and for every path not
+  // on its own short list, and a null answer falls straight through to the
+  // ordinary rules below rather than being treated as permission.
+  const readVia = accessReadExceptionModule(req.method, bare);
+  if (readVia && accessAllows(req.permissions, readVia, 'view')) return next();
+
   const moduleKey = accessModuleForApiPath(bare) || accessModuleForApiPath((req.baseUrl || '').replace(/^\/api/, ''));
   if (!moduleKey) {
     return next(deny(403, 'admin_only',

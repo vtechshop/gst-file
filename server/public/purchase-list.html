@@ -12,19 +12,19 @@
   <script src="client/js/core/config.js?v=33"></script>
   <script src="client/js/api/product-sync.js?v=39"></script>
   <script src="client/js/core/auth.js?v=30"></script>
-  <script src="shared/access-modules.js?v=2"></script>
-  <script src="client/js/core/access.js?v=3"></script>
+  <script src="shared/access-modules.js?v=3"></script>
+  <script src="client/js/core/access.js?v=4"></script>
   <script src="client/js/utilities/utils.js?v=36"></script>
   <script src="client/js/core/search.js?v=29"></script>
   <script src="client/js/pages/profile.js?v=43"></script>
-  <script src="client/js/pages/payments.js?v=29"></script>
+  <script src="client/js/pages/payments.js?v=31"></script>
   <script src="client/js/pages/purchase-items.js?v=32"></script>
   <!-- The purchase sheet: jsPDF and its autoTable plugin, exactly as
        purchase-order.html loads them for the Purchase Order PDF. -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.31/jspdf.plugin.autotable.min.js"></script>
   <script src="client/js/pages/purchase-pdf.js?v=1"></script>
-  <script src="client/js/pages/purchase-list.js?v=31"></script>
+  <script src="client/js/pages/purchase-list.js?v=34"></script>
 </head>
 <body>
 <div class="app-layout">
@@ -164,6 +164,11 @@ document.addEventListener('DOMContentLoaded', () => {
       <div class="calc-box mb-16">
         <div class="calc-row"><span class="label">Purchase Total</span><span class="value" id="mppPurchaseTotal">&#8377;0.00</span></div>
         <div class="calc-row"><span class="label">Paid So Far</span><span class="value" id="mppPaidSoFar">&#8377;0.00</span></div>
+        <!-- Shown only when there is one. A pending cheque is not in Paid So
+             Far (it is not money yet) and not in Outstanding either (it is
+             already promised), so folding it into either figure would be
+             wrong in one direction or the other. -->
+        <div class="calc-row mpp-pending-wrap d-none" id="mppPendingWrap"><span class="label">Cheques Pending</span><span class="value" id="mppPendingCheques">&#8377;0.00</span></div>
         <div class="calc-row total"><span class="label">Outstanding Balance</span><span class="value" id="mppOutstanding">&#8377;0.00</span></div>
       </div>
 
@@ -175,7 +180,7 @@ document.addEventListener('DOMContentLoaded', () => {
         </div>
         <div class="form-group">
           <label for="mppMethod">Payment Method</label>
-          <select id="mppMethod" class="form-control">
+          <select id="mppMethod" class="form-control" onchange="onMppMethodChange()">
             <option value="cash">Cash</option>
             <option value="upi">UPI</option>
             <option value="bank_transfer">Bank Transfer</option>
@@ -184,9 +189,27 @@ document.addEventListener('DOMContentLoaded', () => {
             <option value="other">Other</option>
           </select>
         </div>
+        <!-- Which of OUR accounts the money left. Cash needs none and the
+             server refuses one on it; a bank transfer must name one. The
+             picker offers active accounts only, while history keeps naming
+             a deactivated account it already carries. -->
+        <div class="form-group">
+          <label for="mppBankAccount">Paid From <span class="fs-11 text-muted-sm" id="mppBankAccountHint">(Bank account)</span></label>
+          <select id="mppBankAccount" class="form-control"></select>
+        </div>
         <div class="form-group">
           <label for="mppDate">Date</label>
           <input type="date" id="mppDate" class="form-control">
+        </div>
+        <!-- Both mandatory for a cheque, and shown only for a cheque. A
+             cheque that cannot be identified by number and date cannot be
+             matched to the bank statement when it clears, or chased when it
+             does not. onMppMethodChange() shows and clears this pair. -->
+        <div class="form-group mppChequeFields d-none" id="mppChequeFields">
+          <label for="mppChequeNumber">Cheque Number</label>
+          <input type="text" id="mppChequeNumber" class="form-control" maxlength="50" placeholder="Cheque no.">
+          <label for="mppChequeDate" class="mt-8">Cheque Date</label>
+          <input type="date" id="mppChequeDate" class="form-control">
         </div>
         <div class="form-group">
           <label for="mppReference">Reference Number <span class="fs-11 text-muted-sm">(Optional)</span></label>

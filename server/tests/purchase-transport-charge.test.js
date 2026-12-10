@@ -508,17 +508,31 @@ test('PT20 the three columns are registered, migrated, rolled back and in schema
   }
 });
 
+// An asset's cache key is pinned as a FLOOR, not an exact number: the key
+// has to move when the file changes, and a later feature changing the same
+// file moves it again. What must never happen is a page serving it at a key
+// from before this feature landed.
+function loadsAtLeast(html, asset, floor, where) {
+  const at = html.indexOf(asset + '?v=');
+  if (at < 0) throw new Error(where + ' does not load ' + asset);
+  const v = parseInt(html.slice(at + asset.length + 3), 10);
+  if (!(v >= floor)) {
+    throw new Error(where + ' serves ' + asset + ' at v=' + v + ', older than v=' + floor);
+  }
+  return true;
+}
+
 test('PT21 every page that loads the changed grid carries a fresh cache key', () => {
   const pages = {
-    'purchases.html': ['client/js/pages/purchase-items.js?v=34', 'client/js/pages/purchase-entry.js?v=34'],
-    'purchase-order.html': ['client/js/pages/purchase-items.js?v=32'],
-    'purchase-returns.html': ['client/js/pages/purchase-items.js?v=32'],
-    'purchase-list.html': ['client/js/pages/purchase-items.js?v=32'],
-    'purchase-orders.html': ['client/js/pages/purchase-items.js?v=32']
+    'purchases.html': [['client/js/pages/purchase-items.js', 34], ['client/js/pages/purchase-entry.js', 34]],
+    'purchase-order.html': [['client/js/pages/purchase-items.js', 32]],
+    'purchase-returns.html': [['client/js/pages/purchase-items.js', 32]],
+    'purchase-list.html': [['client/js/pages/purchase-items.js', 32]],
+    'purchase-orders.html': [['client/js/pages/purchase-items.js', 32]]
   };
-  for (const [page, keys] of Object.entries(pages)) {
+  for (const [page, assets] of Object.entries(pages)) {
     const html = rd(page);
-    for (const key of keys) assert.ok(html.includes(key), page + ' loads ' + key);
+    for (const [asset, floor] of assets) assert.ok(loadsAtLeast(html, asset, floor, page));
   }
 });
 

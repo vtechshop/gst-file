@@ -15,7 +15,8 @@ const SERVER = (p) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
 
 const {
   ACCESS_MODULES, ACCESS_GRANTABLE, ACCESS_PAGE_MODULE, ACCESS_ACTIONS,
-  accessModuleForApiPath, accessAllows, sanitisePermissions
+  accessModuleForApiPath, accessAllows, sanitisePermissions,
+  ACCESS_API_READ_EXCEPTIONS, accessReadExceptionModule
 } = require('../../shared/access-modules');
 
 test('W1 the module registry has exactly one copy, mirrored byte-for-byte', () => {
@@ -288,4 +289,82 @@ test('W16 schema.sql describes the same database the migration produces', () => 
   // created_by on the tenant tables, which is what 'own' scope filters on.
   const authors = (s.match(/created_by UUID REFERENCES users\(id\) ON DELETE SET NULL/g) || []).length;
   assert.ok(authors >= 45, 'created_by is declared on the tenant tables (' + authors + ')');
+});
+
+// ── the read exception: narrow by construction ──────────────────────
+//
+// API_READ_EXCEPTIONS lets a GRANTED module read an Admin-only path. That
+// is a hole in the module gate by design, and the only thing keeping it
+// honest is that it stays small and read-only. These assertions are what
+// make a careless addition to it fail loudly.
+test('WX1 every read exception names a grantable module and a real path', () => {
+  assert.ok(Array.isArray(ACCESS_API_READ_EXCEPTIONS));
+  assert.ok(ACCESS_API_READ_EXCEPTIONS.length <= 3,
+    'this list is meant to stay tiny — ' + ACCESS_API_READ_EXCEPTIONS.length
+    + ' entries is enough to warrant a rethink rather than another entry');
+  const grantable = new Set(ACCESS_GRANTABLE.map(m => m.key));
+  for (const e of ACCESS_API_READ_EXCEPTIONS) {
+    assert.match(e.prefix, /^\/[a-z0-9_]+$/, e.prefix + ' is a plain api prefix');
+    assert.ok(grantable.has(e.module),
+      e.module + ' must be a grantable module — an exception pointing at an '
+      + 'admin-only module could never be satisfied, and one pointing at a '
+      + 'module that does not exist would silently never match');
+    // The path must actually be registered somewhere, or the exception is
+    // guarding a path the gate does not otherwise know about.
+    assert.ok(ACCESS_MODULES.some(m => m.api.includes(e.prefix)),
+      e.prefix + ' must be registered on some module');
+  }
+});
+
+test('WX2 the exception applies to reads only', () => {
+  const { prefix, module: mod } = ACCESS_API_READ_EXCEPTIONS[0];
+  for (const m of ['GET', 'HEAD', 'get', 'head']) {
+    assert.equal(accessReadExceptionModule(m, prefix), mod, m + ' is a read');
+  }
+  for (const m of ['POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS', '', null, undefined]) {
+    assert.equal(accessReadExceptionModule(m, prefix), null,
+      String(m) + ' must never be excepted');
+  }
+});
+
+test('WX3 the exception matches the path and not its neighbours', () => {
+  const { prefix, module: mod } = ACCESS_API_READ_EXCEPTIONS[0];
+  assert.equal(accessReadExceptionModule('GET', prefix), mod);
+  assert.equal(accessReadExceptionModule('GET', prefix + '/123'), mod, 'a row under it');
+  assert.equal(accessReadExceptionModule('GET', prefix + '?eq_id=1'), mod, 'with a query');
+  for (const p of [prefix + '_secret', prefix + 'x', '/profiles', '/employees', '/backup', '', null]) {
+    assert.equal(accessReadExceptionModule('GET', p), null,
+      JSON.stringify(p) + ' must not be swept in by a prefix match');
+  }
+});
+
+test('WX4 an exception grants view and nothing more', () => {
+  // accessAllows is the only thing the middleware consults after the
+  // exception identifies a module, and it is called with 'view'. Writing
+  // actions must not be reachable through the module the exception names.
+  const { module: mod } = ACCESS_API_READ_EXCEPTIONS[0];
+  const viewOnly = { [mod]: ['view'] };
+  assert.equal(accessAllows(viewOnly, mod, 'view'), true);
+  for (const action of ['create', 'edit', 'delete', 'export']) {
+    assert.equal(accessAllows(viewOnly, mod, action), false,
+      'view alone must not imply ' + action);
+  }
+  // And no permission map at all means no read.
+  assert.equal(accessAllows({}, mod, 'view'), false);
+  assert.equal(accessAllows(null, mod, 'view'), false);
+});
+
+test('WX5 the middleware consults the exception before refusing admin-only', () => {
+  const mw = SERVER('src/middleware/access.js');
+  const at = mw.indexOf('accessReadExceptionModule(req.method');
+  assert.ok(at > 0, 'enforceModuleAccess must consult the exception');
+  const adminRefusal = mw.indexOf('ADMIN_ONLY_MODULES.has(moduleKey)', at);
+  assert.ok(adminRefusal > at,
+    'the exception has to be checked BEFORE the admin-only refusal, or the '
+    + 'settings module would reject the read before it is ever considered');
+  // It must gate on 'view' explicitly rather than on whatever action the
+  // method maps to.
+  const line = mw.slice(at, mw.indexOf('\n', mw.indexOf('accessAllows(req.permissions, readVia', at)));
+  assert.match(line, /accessAllows\(req\.permissions, readVia, 'view'\)/,
+    "the exception must ask for 'view', not for the request's own action");
 });

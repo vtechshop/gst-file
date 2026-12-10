@@ -16,6 +16,11 @@ const ExcelJS = require('exceljs');
 const pool = require('../config/pool');
 const { requireAuth } = require('../middleware/auth');
 const { asyncRoute } = require('../middleware/errorHandler');
+// One definition of what counts as money, shared with routes/payments.js.
+// A pending cheque is in the ledger but is NOT in amount_paid, so the
+// reconciliation sums below have to exclude it too or they report drift on
+// every document holding one. See utils/chequeStatus.js.
+const { countsAsPaid } = require('../utils/chequeStatus');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -299,7 +304,8 @@ router.get('/category/summary', asyncRoute(async (req, res) => {
     // id count against an invoice.
     ledgerSql = `
       WITH src AS (${source})
-      SELECT COALESCE(SUM(pm.amount), 0) AS ledger_paid, COUNT(pm.id)::int AS payment_count
+      SELECT COALESCE(SUM(pm.amount) FILTER (WHERE ${countsAsPaid('pm')}), 0) AS ledger_paid,
+             COUNT(pm.id) FILTER (WHERE ${countsAsPaid('pm')})::int AS payment_count
         FROM payments pm
         JOIN src ON pm.invoice_id = src.id AND pm.invoice_type = src.kind
        WHERE pm.user_id = $1`;
@@ -315,7 +321,8 @@ router.get('/category/summary', asyncRoute(async (req, res) => {
          WHERE user_id = $1${range}`;
     ledgerSql = `
       WITH src AS (${source})
-      SELECT COALESCE(SUM(pm.amount), 0) AS ledger_paid, COUNT(pm.id)::int AS payment_count
+      SELECT COALESCE(SUM(pm.amount) FILTER (WHERE ${countsAsPaid('pm')}), 0) AS ledger_paid,
+             COUNT(pm.id) FILTER (WHERE ${countsAsPaid('pm')})::int AS payment_count
         FROM payments pm
         JOIN src ON pm.invoice_id = src.id AND pm.invoice_type = src.kind
        WHERE pm.user_id = $1`;
@@ -798,8 +805,8 @@ router.get('/party/purchases', asyncRoute(async (req, res) => {
 
   // Rule 4: the ledger's own figure, scoped to exactly the same purchases.
   const ledgerSql = `
-    SELECT COALESCE(SUM(pay.amount), 0) AS ledger_paid,
-           COUNT(pay.id)::int AS payment_count
+    SELECT COALESCE(SUM(pay.amount) FILTER (WHERE ${countsAsPaid('pay')}), 0) AS ledger_paid,
+           COUNT(pay.id) FILTER (WHERE ${countsAsPaid('pay')})::int AS payment_count
       FROM payments pay
      WHERE pay.user_id = $1
        AND pay.invoice_type = 'purchase'
@@ -978,8 +985,8 @@ router.get('/party/sales', asyncRoute(async (req, res) => {
   // invoice could otherwise share an id's payments.
   const ledgerSql = `
     WITH inv AS (${union})
-    SELECT COALESCE(SUM(pay.amount), 0) AS ledger_paid,
-           COUNT(pay.id)::int AS payment_count
+    SELECT COALESCE(SUM(pay.amount) FILTER (WHERE ${countsAsPaid('pay')}), 0) AS ledger_paid,
+           COUNT(pay.id) FILTER (WHERE ${countsAsPaid('pay')})::int AS payment_count
       FROM payments pay
       JOIN inv ON pay.invoice_id = inv.id AND pay.invoice_type = inv.type_key
      WHERE pay.user_id = $1`;

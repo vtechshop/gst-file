@@ -32,7 +32,10 @@ function page({ editId = null, saveResult = 'p-saved', fields = {} } = {}) {
   const chain = new Proxy({}, { get: (t, k) => (k === 'then' ? undefined : () => chain) });
   const sb = {
     console, JSON, Math, Date, Object, Array, String, Number, Promise, Error, URLSearchParams,
-    document: { getElementById: el, querySelector: () => null, addEventListener() {} },
+    // The payment section reads its entry rows off the table; this file is
+    // about the save and the redirect, so there are none.
+    document: { getElementById: el, querySelector: () => null, querySelectorAll: () => [],
+      addEventListener() {} },
     location,
     setTimeout: (fn, ms) => { log.timers.push({ fn, ms }); return log.timers.length; },
     getCurrentUser: async () => ({ id: 'u1' }),
@@ -44,6 +47,8 @@ function page({ editId = null, saveResult = 'p-saved', fields = {} } = {}) {
     GST_CUSTOMER_CATEGORY_DEFAULT: 'regular',
     savePurchaseWithItems: async (...args) => { log.saves.push(JSON.parse(JSON.stringify(args))); return saveResult; },
     recordPayment: async () => ({ ok: true }),
+    recordManyPayments: async () => ({ ok: true, entries_recorded: 0 }),
+    newPaymentToken: () => '00000000-0000-4000-8000-000000000000',
     computePurchRollups: () => ({ total_amount: 0 }),
     showToast: (msg, type = 'success') => log.toasts.push([type, msg]),
     handleApiError: (e, msg) => log.errors.push(msg)
@@ -55,6 +60,20 @@ function page({ editId = null, saveResult = 'p-saved', fields = {} } = {}) {
   if (editId) vm.runInContext(`purchEditId = ${JSON.stringify(editId)};`, sb);
   const runTimers = () => { const t = log.timers.splice(0); t.forEach(x => x.fn()); };
   return { sb, els, log, runTimers, save: () => vm.runInContext('savePurchase()', sb) };
+}
+
+// An asset's cache key is pinned as a FLOOR, not an exact number: the key
+// has to move when the file changes, and a later feature changing the same
+// file moves it again. What must never happen is a page serving it at a key
+// from before this feature landed.
+function loadsAtLeast(html, asset, floor, where) {
+  const at = html.indexOf(asset + '?v=');
+  if (at < 0) throw new Error(where + ' does not load ' + asset);
+  const v = parseInt(html.slice(at + asset.length + 3), 10);
+  if (!(v >= floor)) {
+    throw new Error(where + ' serves ' + asset + ' at v=' + v + ', older than v=' + floor);
+  }
+  return true;
 }
 
 test('PR1 a successful update shows its toast, then returns to Purchase List', async () => {
@@ -120,5 +139,5 @@ test('PR6 the list returned to is the one Edit is opened from, and the page load
   assert.match(rd('client', 'js', 'pages', 'purchase-list.js'), /href="purchases\.html\?id=\$\{r\.id\}" title="Edit"/);
   assert.ok(fs.existsSync(path.join(ROOT, 'purchase-list.html')));
   assert.match(ENTRY, /const PURCHASE_LIST_PAGE = 'purchase-list\.html';/);
-  assert.ok(rd('purchases.html').includes('client/js/pages/purchase-entry.js?v=34'));
+  assert.ok(loadsAtLeast(rd('purchases.html'), 'client/js/pages/purchase-entry.js', 34, 'purchases.html'));
 });

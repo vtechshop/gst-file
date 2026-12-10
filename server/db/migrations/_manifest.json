@@ -62,6 +62,8 @@
     "migration_employee_accounts.sql",
     "migration_receipt_voucher_items.sql",
     "migration_purchase_transport_charge.sql",
-    "migration_expense_notes.sql"
+    "migration_expense_notes.sql",
+    "migration_bank_accounts.sql",
+    "migration_cheque_tracking.sql"
   ]
 }

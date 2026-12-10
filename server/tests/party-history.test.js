@@ -261,18 +261,32 @@ test('PH18 the page is registered against a module, so it can be gated at all', 
     'it belongs to the reports module, whose api list already covers /reports');
 });
 
-test('PH19 both changed shared assets carry a new cache key, on every page', () => {
+test('PH19 both changed shared assets carry one cache key, on every page', () => {
   // These assets are cached by their ?v= and only by that, so a changed
   // file served under its old key is a browser running last week's code.
+  //
+  // What is pinned is a FLOOR and an agreement, not an exact number: this
+  // feature took access.js to v=3 and access-modules.js to v=2, and a later
+  // feature changing either one must move it again (bank accounts took them
+  // to 4 and 3). The failure this guards against is a page left behind on
+  // an older key than its neighbours, which is what the sweep gets wrong.
+  const FLOOR = { 'client/js/core/access.js': 3, 'shared/access-modules.js': 2 };
   const pages = fs.readdirSync(ROOT).filter(f => f.endsWith('.html'));
+  const seen = {};
   const offenders = [];
   for (const f of pages) {
     const src = rd(f);
     if (!src.includes('core/access.js')) continue;
-    if (!src.includes('client/js/core/access.js?v=3')) offenders.push(f + ' (access.js)');
-    if (!src.includes('shared/access-modules.js?v=2')) offenders.push(f + ' (access-modules.js)');
+    for (const [asset, floor] of Object.entries(FLOOR)) {
+      const m = new RegExp(asset.replace(/\./g, '\\.') + '\\?v=(\\d+)').exec(src);
+      if (!m) { offenders.push(f + ' (' + asset + ' unversioned)'); continue; }
+      const v = Number(m[1]);
+      if (v < floor) offenders.push(f + ' (' + asset + ' at v=' + v + ', below v=' + floor + ')');
+      if (seen[asset] === undefined) seen[asset] = v;
+      else if (seen[asset] !== v) offenders.push(f + ' (' + asset + ' at v=' + v + ', others at v=' + seen[asset] + ')');
+    }
   }
-  assert.deepStrictEqual(offenders, [], 'every page must reference the bumped versions');
+  assert.deepStrictEqual(offenders, [], 'every page must reference the same, bumped versions');
 });
 
 test('PH20 server/public is a byte-identical mirror of every file this feature touched', () => {

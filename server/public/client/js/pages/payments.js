@@ -18,6 +18,30 @@ const PAYMENT_METHOD_LABELS = {
 // paymentStatusLabel() also normalises a missing/unknown value to
 // 'unpaid', which every caller was already doing inline.
 const PAYMENT_STATUS_LABELS = { unpaid: 'UNPAID', partial: 'PARTIALLY PAID', paid: 'PAID' };
+
+// A cheque's own three states, named and coloured in ONE place for the same
+// reason the three above are. A cheque is a promise until it clears, so the
+// ledger has to say which of the three it is on every cheque row — a row
+// showing only "Cheque ₹50,000" cannot be told apart from money in the bank.
+//
+// NULL is not a fourth state. It is every non-cheque payment, and every
+// cheque recorded before cheque tracking existed; those have always counted
+// as paid, so they read as Cleared and nothing about them is rewritten.
+const CHEQUE_STATUS_LABELS = { pending: 'PENDING', cleared: 'CLEARED', bounced: 'BOUNCED' };
+const CHEQUE_STATUS_BADGES = { pending: 'badge-orange', cleared: 'badge-green', bounced: 'badge-red' };
+
+function chequeStatusKey(status) {
+  return CHEQUE_STATUS_LABELS[status] ? status : 'cleared';
+}
+function chequeStatusLabel(status) { return CHEQUE_STATUS_LABELS[chequeStatusKey(status)]; }
+function chequeStatusBadge(status) { return CHEQUE_STATUS_BADGES[chequeStatusKey(status)]; }
+
+// Only a cleared cheque is money. Mirrors COUNTS_AS_PAID in
+// server/src/utils/chequeStatus.js — the server is the authority, this is so
+// the browser can show the same arithmetic without a round trip.
+function paymentCountsAsPaid(p) {
+  return !p || p.method !== 'cheque' || chequeStatusKey(p.cheque_status) === 'cleared';
+}
 const PAYMENT_STATUS_BADGES = { unpaid: 'badge-red', partial: 'badge-orange', paid: 'badge-green' };
 
 function paymentStatusKey(status) {
@@ -78,6 +102,17 @@ function paymentPreviewValues(cfg, grandTotal) {
   // object (if ever wired as a listener rather than an inline handler) is
   // ignored rather than treated as a total.
   const total = typeof grandTotal === 'number' ? grandTotal : cfg.getTotal();
+  // A page that records SEVERAL payment entries at once has no status
+  // dropdown and no single amount field — a status that can disagree with
+  // the entries beneath it is a second source of truth. It hands back the
+  // sum of its entries instead, and the status is derived from that:
+  // nothing is unpaid, part of the total is partial, the whole total is
+  // paid. 'partial' is passed because it is the branch that reads the
+  // amount; computePaymentPreview() decides the state from the figure, not
+  // from this argument. See PURCHASE_PAYMENT_PREVIEW in js/purchase-entry.js.
+  if (typeof cfg.getEntered === 'function') {
+    return computePaymentPreview(total, 'partial', cfg.getEntered());
+  }
   const status = document.getElementById(cfg.statusField)?.value || 'unpaid';
   const typed  = document.getElementById(cfg.amountField)?.value || '';
   return computePaymentPreview(total, status, typed);
@@ -118,7 +153,10 @@ function renderPaymentPreview(cfg, grandTotal) {
 // against the ledger sum); catching it here just avoids saving the record
 // and then failing its payment.
 function validatePaymentPreviewAmount(cfg) {
-  if ((document.getElementById(cfg.statusField)?.value || 'unpaid') !== 'partial') return true;
+  // An entries page (cfg.getEntered) has no status to read, and every one
+  // of its entries is an amount someone typed — so it is always checked.
+  if (typeof cfg.getEntered !== 'function'
+      && (document.getElementById(cfg.statusField)?.value || 'unpaid') !== 'partial') return true;
   const { over, total } = paymentPreviewValues(cfg);
   if (!over) return true;
   renderPaymentPreview(cfg);
@@ -144,7 +182,7 @@ async function loadPaymentsForInvoice(type, invoiceId) {
 // payments.js wraps both in one Postgres transaction (see the comment
 // there) so they can never drift apart the way two separate client-side
 // calls could if the second one failed after the first succeeded.
-async function recordPayment(type, invoiceId, userId, { amount, method, date, referenceNumber, note }) {
+async function recordPayment(type, invoiceId, userId, { amount, method, date, referenceNumber, note, bankAccountId, clientToken, chequeNumber, chequeDate }) {
   amount = +amount || 0;
   // Shaped like a rejected request (status 400) even though it never
   // leaves the browser, so that EVERY failure out of this function can be
@@ -159,7 +197,19 @@ async function recordPayment(type, invoiceId, userId, { amount, method, date, re
       method: 'POST',
       body: JSON.stringify({
         amount, method: method || 'cash', date: date || toISO(new Date()),
-        reference_number: referenceNumber || '', note: note || ''
+        reference_number: referenceNumber || '', note: note || '',
+        // Omitted rather than sent as null when absent, so a caller that
+        // knows nothing about bank accounts sends exactly the body it
+        // always sent, and the server's cash rule is not tripped by a
+        // key that is present but empty.
+        ...(bankAccountId ? { bank_account_id: bankAccountId } : {}),
+        // Same rule as bank_account_id: sent only when there is one, so a
+        // caller that knows nothing about cheques sends the body it always
+        // sent, and the server's "cheque fields belong to a cheque payment"
+        // rule is not tripped by keys that are present but empty.
+        ...(chequeNumber ? { cheque_number: chequeNumber } : {}),
+        ...(chequeDate ? { cheque_date: chequeDate } : {}),
+        ...(clientToken ? { client_token: clientToken } : {})
       })
     });
     return { ok: true, ...summary };
@@ -247,4 +297,163 @@ async function loadVendorOutstandingSummary(userId) {
     byVendor[key].outstanding += bal;
   });
   return Object.values(byVendor).sort((a, b) => b.outstanding - a.outstanding);
+}
+
+
+// ---- Bank accounts, and recording several payments as one act ----------
+//
+// A purchase is often settled from more than one place at once: cash out of
+// the drawer, the rest by transfer, sometimes split across two accounts.
+// Those are one act, not three, and recordManyPayments() files them as one:
+// the server writes every entry or none of it.
+
+// The accounts the business pays FROM. Not profiles.bank_* , which is the
+// account printed on an invoice so a customer can pay US.
+//
+// Every account, active or not. A payment that already names a deactivated
+// account still has to be readable in history, so a page showing history
+// reads them all and leaves the filtering to its picker.
+//
+// null means the read FAILED, which is not the same as "you have no
+// accounts" — see the callers, which say so rather than offering an empty
+// list that reads as "set one up".
+
+// Bank accounts live in the admin-only settings module, so a signed-in
+// employee is REFUSED this read by design. That refusal arrives while they
+// are opening New Purchase or the payment dialog — pages that are not about
+// bank accounts at all — and a toast there would read as a fault on the page
+// in front of them. It is recorded in the console and nowhere else; the
+// picker renders "Accounts unavailable" and every method but bank transfer
+// still works. Any OTHER failure is a real fault and is reported normally.
+function isBankAccessDenied(error) {
+  const code = (error && error.code) || '';
+  return (Number(error && error.status) || 0) === 403
+    && (code === 'admin_only' || code === 'permission_denied');
+}
+
+async function loadAllBankAccounts() {
+  let res;
+  try {
+    res = await _supabase.from('bank_accounts').select('*');
+  } catch (error) {
+    handleApiError(error, 'Could not load your bank accounts');
+    return null;
+  }
+  if (res && res.error) {
+    if (isBankAccessDenied(res.error)) {
+      console.warn('[payments] bank accounts are not readable for this user:', res.error.code);
+      return null;
+    }
+    handleApiError(res.error, 'Could not load your bank accounts');
+    return null;
+  }
+  const rows = (res && res.data) || [];
+  return rows.slice().sort((a, b) => (a.nickname || '').localeCompare(b.nickname || ''));
+}
+
+// What a picker offers: active accounts only. Deactivating an account takes
+// it out of the choices, never out of the history.
+async function loadActiveBankAccounts() {
+  const all = await loadAllBankAccounts();
+  if (!all) return null;
+  return all.filter((a) => a.is_active !== false);
+}
+
+// Last four digits only. A full account number has no business being on a
+// list that anyone walking past a screen can read; the full value stays in
+// the database, where a ledger needs it.
+function maskAccountNumber(number) {
+  const digits = String(number || '').replace(/\s+/g, '');
+  if (digits.length <= 4) return digits ? '••' + digits : '';
+  return '••' + digits.slice(-4);
+}
+
+// How an account reads in a picker or a history row.
+function bankAccountLabel(account) {
+  if (!account) return '';
+  const masked = maskAccountNumber(account.account_number);
+  return account.nickname + (masked ? ' (' + masked + ')' : '')
+    + (account.is_active === false ? ' — inactive' : '');
+}
+
+// One token per submission, generated once and reused if the request has to
+// be retried. That is the whole point: the server treats a repeat of the
+// same token with the same contents as the SAME payment and files nothing
+// twice, and a repeat carrying different contents as a mistake worth
+// refusing. randomUUID() needs a secure context, which every page here is;
+// the fallback keeps an old browser working rather than silently dropping
+// the protection.
+function newPaymentToken() {
+  if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+    return window.crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (window.crypto && window.crypto.getRandomValues)
+      ? window.crypto.getRandomValues(new Uint8Array(1))[0] % 16
+      : Math.floor(Math.random() * 16);
+    const v = c === 'x' ? r : ((r & 0x3) | 0x8);
+    return v.toString(16);
+  });
+}
+
+// Records a whole submission. `entries` is a list of
+// { amount, method, date, bankAccountId, referenceNumber, note }.
+//
+// Returns the same shape recordPayment() does, so callers report failures
+// through handleApiError() identically. On success the server's summary
+// carries entries_recorded, and idempotent_replay when the submission had
+// already been filed and nothing new was written.
+// Move a cheque to Cleared or Bounced. Admin only, enforced by the server;
+// the caller hides the control for everyone else so it is not offered and
+// then refused.
+//
+// Goes through the bespoke endpoint rather than a generic PATCH because
+// clearing a cheque changes what the document is owed: the server takes the
+// header lock and recomputes payment_status/amount_paid in the same
+// transaction, which a column update would not.
+async function setChequeStatus(type, invoiceId, paymentId, status) {
+  try {
+    const summary = await apiFetch(`/payments/${type}/${invoiceId}/${paymentId}/cheque-status`, {
+      method: 'POST',
+      body: JSON.stringify({ status })
+    });
+    return { ok: true, ...summary };
+  } catch (error) {
+    return { ok: false, reason: error && error.message, error };
+  }
+}
+
+async function recordManyPayments(type, invoiceId, entries, clientToken) {
+  const list = Array.isArray(entries) ? entries : [];
+  if (!list.length) {
+    const reason = 'Add at least one payment.';
+    return { ok: false, reason, error: { message: reason, status: 400, code: 'no_entries' } };
+  }
+  for (let i = 0; i < list.length; i++) {
+    if (!(+list[i].amount > 0)) {
+      const reason = 'Enter an amount greater than zero (payment ' + (i + 1) + ').';
+      return { ok: false, reason, error: { message: reason, status: 400, code: 'invalid_amount' } };
+    }
+  }
+  try {
+    const summary = await apiFetch(`/payments/${type}/${invoiceId}/record-many`, {
+      method: 'POST',
+      body: JSON.stringify({
+        client_token: clientToken || newPaymentToken(),
+        entries: list.map((e) => ({
+          amount: +e.amount,
+          method: e.method || 'cash',
+          date: e.date || toISO(new Date()),
+          reference_number: e.referenceNumber || '',
+          note: e.note || '',
+          ...(e.bankAccountId ? { bank_account_id: e.bankAccountId } : {}),
+          ...(e.chequeNumber ? { cheque_number: e.chequeNumber } : {}),
+          ...(e.chequeDate ? { cheque_date: e.chequeDate } : {})
+        }))
+      })
+    });
+    return { ok: true, ...summary };
+  } catch (error) {
+    return { ok: false, reason: error.message, error };
+  }
 }

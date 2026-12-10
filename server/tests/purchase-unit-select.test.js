@@ -48,14 +48,29 @@ const UQC = () => JSON.parse(load(true).run('JSON.stringify(GST_UQC_MASTER.map(u
 const optionsOf = html => [...html.matchAll(/<option value="([^"]*)"(?: title="([^"]*)")?( selected)?>([^<]*)<\/option>/g)]
   .map(m => [m[1], m[4], !!m[3], m[2] || null]);
 
+// An asset's cache key is pinned as a FLOOR, not an exact number: the key
+// has to move when the file changes, and a later feature changing the same
+// file moves it again. What must never happen is a page serving it at a key
+// from before this feature landed.
+function loadsAtLeast(html, asset, floor, where) {
+  const at = html.indexOf(asset + '?v=');
+  if (at < 0) throw new Error(where + ' does not load ' + asset);
+  const v = parseInt(html.slice(at + asset.length + 3), 10);
+  if (!(v >= floor)) {
+    throw new Error(where + ' serves ' + asset + ' at v=' + v + ', older than v=' + floor);
+  }
+  return true;
+}
+
 test('PU1 New Purchase opts in; Purchase Order entry and Purchase Returns do not', () => {
   assert.match(rd('client', 'js', 'pages', 'purchase-entry.js'), /await initPurchaseItems\(user\.id, 'purchase', \{ unitSelect: true, transport: true \}\);/);
   assert.match(rd('client', 'js', 'pages', 'purchase-order-entry.js'), /await initPurchaseItems\(poUser\.id, 'purchase'\);/);
   assert.match(rd('client', 'js', 'pages', 'purchase-returns.js'), /await initPurchaseItems\(user\.id, 'return'\);/);
   assert.match(GRID, /purchUnitSelect = !!\(options && options\.unitSelect\);/);
   const html = rd('purchases.html');
-  for (const key of ['client/js/pages/purchase-items.js?v=34', 'client/js/pages/purchase-entry.js?v=34', 'client/css/style.css?v=39']) {
-    assert.ok(html.includes(key), 'purchases.html loads ' + key);
+  for (const [asset, floor] of [['client/js/pages/purchase-items.js', 34],
+    ['client/js/pages/purchase-entry.js', 34], ['client/css/style.css', 39]]) {
+    assert.ok(loadsAtLeast(html, asset, floor, 'purchases.html'));
   }
 });
 

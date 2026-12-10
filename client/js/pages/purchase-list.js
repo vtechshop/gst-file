@@ -147,16 +147,103 @@ function renderPurchListTable(data) {
 // (now purchase-aware) js/payments.js helpers with type='purchase'.
 let mppTarget = null; // purchase id
 
+// The accounts the business pays FROM — read once, the first time the
+// payment dialog is opened, and kept for the rest of the page. ALL of
+// them, active or not: the picker below offers only the active ones, while
+// Payment History has to be able to name an account that has since been
+// deactivated. null means the read failed, which the picker says rather
+// than showing an empty list.
+let mppBankAccounts = null;
+let mppBankAccountsFailed = false;
+
+// One token per payment being recorded, not per click: two clicks on
+// Record Payment are one payment and the server files it once (same token,
+// same contents = the same payment — see resolveIdempotency() in
+// server/src/routes/payments.js). It is cleared after a payment is filed,
+// so the NEXT one is filed on its own even if it is for the same amount on
+// the same day.
+let mppSubmissionToken = null;
+function mppToken() {
+  if (!mppSubmissionToken) mppSubmissionToken = newPaymentToken();
+  return mppSubmissionToken;
+}
+
+// Read once per page, and read AGAIN after a failure. A failed read caches
+// [], which is truthy, so a `if (mppBankAccounts) return` would have made one
+// dropped connection permanent for the life of the page: every later open of
+// the dialog would offer "Accounts unavailable" without ever asking again.
+// The failure flag is what separates "this tenant has no accounts yet" (cache
+// it) from "we could not find out" (ask again next time).
+async function ensureMppBankAccounts() {
+  if (mppBankAccounts && !mppBankAccountsFailed) return;
+  const all = await loadAllBankAccounts();
+  mppBankAccountsFailed = (all === null);
+  mppBankAccounts = all || [];
+}
+
+function mppBankAccountById(id) {
+  if (!id) return null;
+  return (mppBankAccounts || []).find((a) => a.id === id) || null;
+}
+
+// Built as DOM nodes, not markup: a nickname is free text, and a quote in
+// one would otherwise break the option it is in.
+function fillMppBankSelect(selectedId) {
+  const sel = document.getElementById('mppBankAccount');
+  if (!sel) return;
+  sel.innerHTML = '';
+  sel.appendChild(new Option(mppBankAccountsFailed ? 'Accounts unavailable' : '— None —', ''));
+  (mppBankAccounts || []).filter((a) => a.is_active !== false)
+    .forEach((a) => { sel.appendChild(new Option(bankAccountLabel(a), a.id)); });
+  const keep = selectedId && Array.from(sel.options).some((o) => o.value === selectedId);
+  sel.value = keep ? selectedId : '';
+  onMppMethodChange();
+}
+
+// Cash is never paid from an account and the server refuses one on it. A
+// bank transfer must name the account it left, and so must a cheque, which
+// is drawn ON an account. UPI, card and other may name one or not.
+//
+// The cheque number and date fields appear only for a cheque, where both are
+// required, and are cleared when the method moves away so a half-typed
+// cheque cannot be submitted on a cash payment.
+function onMppMethodChange() {
+  const method = document.getElementById('mppMethod')?.value || 'cash';
+  const sel = document.getElementById('mppBankAccount');
+  const hint = document.getElementById('mppBankAccountHint');
+  const isCheque = method === 'cheque';
+  if (sel) {
+    sel.disabled = (method === 'cash');
+    if (method === 'cash') sel.value = '';
+  }
+  if (hint) {
+    hint.textContent = method === 'cash' ? '(Not used for cash)'
+      : (method === 'bank_transfer' || isCheque) ? '(Required)'
+      : '(Optional)';
+  }
+  const wrap = document.getElementById('mppChequeFields');
+  if (wrap) wrap.classList.toggle('d-none', !isCheque);
+  if (!isCheque) {
+    setPurchListValue('mppChequeNumber', '');
+    setPurchListValue('mppChequeDate', '');
+  }
+}
+
 async function openMarkPurchPaymentModal(id) {
   const rec = purchListAllData.find(r => r.id === id);
   if (!rec) return;
   mppTarget = id;
+  mppSubmissionToken = null;      // a fresh dialog is a fresh payment
   document.getElementById('mppPurchaseLabel').textContent = rec.purchase_number;
   setPurchListValue('mppAmount', '');
   setPurchListValue('mppMethod', 'cash');
   setPurchListValue('mppDate', toISO(new Date()));
   setPurchListValue('mppReference', '');
   setPurchListValue('mppNote', '');
+  setPurchListValue('mppChequeNumber', '');
+  setPurchListValue('mppChequeDate', '');
+  await ensureMppBankAccounts();
+  fillMppBankSelect('');
   document.getElementById('markPurchPaymentModal')?.classList.add('open');
   await refreshPurchPaymentModal();
 }
@@ -180,29 +267,142 @@ async function refreshPurchPaymentModal() {
   // invoice and invite the user to record a payment twice, so it does not
   // open at all — handleApiError() has already said why.
   if (!history) { closeMarkPurchPaymentModal?.(); return; }
-  const paidSoFar = round2(history.reduce((s, p) => s + (+p.amount || 0), 0));
+  // Cleared money only, the same rule the server applies when it sets
+  // amount_paid — see COUNTS_AS_PAID in server/src/utils/chequeStatus.js.
+  // Summing every row here would have shown a purchase as fully paid on the
+  // strength of a cheque that has not cleared, and invited a second payment
+  // the server would then refuse.
+  const paidSoFar = round2(history.filter(paymentCountsAsPaid)
+    .reduce((s, p) => s + (+p.amount || 0), 0));
+  // Written and not yet cleared: not money, but already committed, so it is
+  // shown separately rather than folded into either figure.
+  const pendingCheques = round2(history
+    .filter(p => p.method === 'cheque' && chequeStatusKey(p.cheque_status) === 'pending')
+    .reduce((s, p) => s + (+p.amount || 0), 0));
   const outstanding = round2(Math.max(0, (+rec.total_amount || 0) - paidSoFar));
 
   document.getElementById('mppPurchaseTotal').textContent = '₹' + formatNum(rec.total_amount);
   document.getElementById('mppPaidSoFar').textContent = '₹' + formatNum(paidSoFar);
   document.getElementById('mppOutstanding').textContent = '₹' + formatNum(outstanding);
+  const pendEl = document.getElementById('mppPendingCheques');
+  if (pendEl) pendEl.textContent = '₹' + formatNum(pendingCheques);
+  // The whole row is hidden when there is nothing pending, so an ordinary
+  // purchase shows the two figures it always showed and nothing new.
+  const pendWrap = document.getElementById('mppPendingWrap');
+  if (pendWrap) pendWrap.classList.toggle('d-none', !(pendingCheques > 0));
 
   const listEl = document.getElementById('mppHistoryList');
   if (listEl) {
+    // Removing a payment needs the `delete` action on Payments, which the
+    // server checks for by name (routes/payments.js) because POST maps to
+    // `create` and this endpoint is a POST only for transport. The button
+    // follows the same rule, so an employee granted view+create is not
+    // offered an action that could only ever come back refused.
+    //
+    // canAccess() reads an Admin's null permissions as UNRESTRICTED, so
+    // this hides nothing from an Admin. It is a courtesy, not the control:
+    // the server refuses the call whether or not the button was drawn.
+    const mayRemove = typeof canAccess === 'function' ? canAccess('payments', 'delete') : true;
+    // Moving a cheque between Pending, Cleared and Bounced is the account
+    // owner's decision, not an employee's: recording a payment says what the
+    // business did, clearing a cheque says what the bank did. The server
+    // refuses a non-Admin by name; this keeps the control off the screen so
+    // it is not offered and then refused.
+    const mayClear = typeof isAdminUser === 'function' ? isAdminUser() : true;
     listEl.innerHTML = history.length
-      ? history.map(p => `
-        <div class="mini-list-row">
-          <span>${formatDate(p.payment_date)} &middot; ${PAYMENT_METHOD_LABELS[p.method] || p.method}${p.reference_number ? ' &middot; Ref: ' + escBinHtml(p.reference_number) : ''}${p.note ? ' &middot; ' + escBinHtml(p.note) : ''}</span>
-          <span class="d-flex align-center gap-10">
-            <b>₹${formatNum(p.amount)}</b>
-            <button type="button" class="btn btn-danger btn-sm btn-icon" onclick="removePurchPayment('${p.id}')" title="Remove this payment"><i class="fas fa-times"></i></button>
-          </span>
-        </div>`).join('')
+      ? history.map(p => renderMppHistoryRow(p, mayRemove, mayClear)).join('')
       : '<p class="text-muted-sm">No payments recorded yet.</p>';
   }
 }
 
 function escBinHtml(v) { return (v || '').toString().replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;'); }
+
+// One row of the payment history.
+//
+// A cheque row carries its number, the date written on it, the account it is
+// drawn on and its status, because that IS the cheque register — there is no
+// second place those facts are kept, and a row reading only "Cheque ₹50,000"
+// cannot be told apart from money already in the bank.
+//
+// A cheque recorded before cheque tracking existed has no number, date or
+// status. It renders exactly as it always did, reading as Cleared, and
+// nothing about it is invented to fill the gaps.
+function renderMppHistoryRow(p, mayRemove, mayClear) {
+  const isCheque = p.method === 'cheque';
+  const status = chequeStatusKey(p.cheque_status);
+  const bits = [
+    formatDate(p.payment_date),
+    PAYMENT_METHOD_LABELS[p.method] || p.method
+  ];
+  if (p.bank_account_id) {
+    bits.push(escBinHtml(bankAccountLabel(mppBankAccountById(p.bank_account_id)) || 'Bank account'));
+  }
+  if (isCheque && p.cheque_number) bits.push('Cheque no. ' + escBinHtml(p.cheque_number));
+  if (isCheque && p.cheque_date) bits.push('dated ' + formatDate(p.cheque_date));
+  if (p.reference_number) bits.push('Ref: ' + escBinHtml(p.reference_number));
+  if (p.note) bits.push(escBinHtml(p.note));
+
+  // Offered only where the transition is actually allowed, so the dialog
+  // cannot ask for one the server will refuse. Pending may clear or bounce;
+  // a cleared cheque may still be returned by the bank; a bounced one is
+  // final and is re-presented as a new entry.
+  const actions = [];
+  if (isCheque && mayClear) {
+    if (status === 'pending') {
+      actions.push('<button type="button" class="btn btn-success btn-sm purch-cheque-clear"'
+        + ' onclick="markChequeStatus(\'' + p.id + '\', \'cleared\')"'
+        + ' title="The bank has credited this cheque">Cleared</button>');
+    }
+    if (status === 'pending' || status === 'cleared') {
+      actions.push('<button type="button" class="btn btn-warning btn-sm purch-cheque-bounce"'
+        + ' onclick="markChequeStatus(\'' + p.id + '\', \'bounced\')"'
+        + ' title="The cheque was returned unpaid">Bounced</button>');
+    }
+  }
+  if (mayRemove) {
+    actions.push('<button type="button" class="btn btn-danger btn-sm btn-icon purch-pay-remove"'
+      + ' onclick="removePurchPayment(\'' + p.id + '\')"'
+      + ' title="Remove this payment"><i class="fas fa-times"></i></button>');
+  }
+
+  // A pending or bounced cheque is struck through in the amount column: the
+  // figure is real, the money is not here.
+  const amountClass = isCheque && status !== 'cleared' ? ' class="text-muted-sm"' : '';
+  return `
+        <div class="mini-list-row${isCheque ? ' purch-pay-cheque-row' : ''}">
+          <span>${bits.join(' &middot; ')}${isCheque
+            ? ' <span class="badge ' + chequeStatusBadge(status) + ' purch-cheque-status">'
+              + chequeStatusLabel(status) + '</span>'
+            : ''}</span>
+          <span class="d-flex align-center gap-10">
+            <b${amountClass}>₹${formatNum(p.amount)}</b>
+            ${actions.join('')}
+          </span>
+        </div>`;
+}
+
+// Clear or bounce a cheque. Admin only — the button is not drawn for anyone
+// else, and the server refuses the call regardless.
+//
+// A bounce takes money off the purchase, so it is confirmed before it is
+// sent: the purchase goes back to partial or unpaid and the supplier is owed
+// again, which is not something to do on a mis-click.
+async function markChequeStatus(paymentId, status) {
+  if (!mppTarget) return;
+  if (status === 'bounced') {
+    const ok = await showConfirm('Mark this cheque bounced? The purchase will go back to '
+      + 'showing the amount as outstanding.');
+    if (!ok) return;
+  }
+  const result = await setChequeStatus('purchase', mppTarget, paymentId, status);
+  if (!result.ok) { handleApiError(result.error, 'Could not update the cheque'); return; }
+  showToast(result.changed === false
+    ? 'That cheque is already ' + status + '.'
+    : 'Cheque marked ' + status + '.', 'success');
+  const user = await getCurrentUser();
+  if (user) await loadPurchaseList(user.id);
+  await refreshPurchPaymentModal();
+}
 
 async function submitPurchPayment() {
   if (!mppTarget) return;
@@ -213,14 +413,59 @@ async function submitPurchPayment() {
   const date = document.getElementById('mppDate')?.value;
   const referenceNumber = document.getElementById('mppReference')?.value;
   const note = document.getElementById('mppNote')?.value;
+  // Cash carries no account whatever the picker happens to hold (it is
+  // disabled for cash, and the server refuses one anyway); a bank transfer
+  // has to name the account it left, which is worth saying here rather
+  // than letting the server say it after the dialog has been dismissed.
+  const bankAccountId = method === 'cash' ? '' : (document.getElementById('mppBankAccount')?.value || '');
+  const chequeNumber = method === 'cheque'
+    ? (document.getElementById('mppChequeNumber')?.value || '').trim() : '';
+  const chequeDate = method === 'cheque'
+    ? (document.getElementById('mppChequeDate')?.value || '') : '';
+  if (method === 'cheque') {
+    // All three are mandatory, said here so the dialog can point at the
+    // field rather than the server saying it after the dialog closes.
+    if (!bankAccountId) {
+      showToast('Choose the bank account this cheque is drawn on.', 'error');
+      document.getElementById('mppBankAccount')?.focus();
+      return;
+    }
+    if (!chequeNumber) {
+      showToast('Enter the cheque number.', 'error');
+      document.getElementById('mppChequeNumber')?.focus();
+      return;
+    }
+    if (!chequeDate) {
+      showToast('Enter the date written on the cheque.', 'error');
+      document.getElementById('mppChequeDate')?.focus();
+      return;
+    }
+  }
+  if (method === 'bank_transfer' && !bankAccountId) {
+    showToast(mppBankAccountsFailed
+      ? 'Your bank accounts could not be loaded, so a bank transfer cannot be recorded yet. Try again, or record it as Other.'
+      : 'Choose the bank account this transfer was paid from (add one on Bank Accounts).', 'error');
+    document.getElementById('mppBankAccount')?.focus();
+    return;
+  }
 
-  const result = await recordPayment('purchase', mppTarget, user.id, { amount, method, date, referenceNumber, note });
+  const result = await recordPayment('purchase', mppTarget, user.id, {
+    amount, method, date, referenceNumber, note, bankAccountId, chequeNumber, chequeDate,
+    clientToken: mppToken()
+  });
   if (!result.ok) { handleApiError(result.error, 'Could not record the payment'); return; }
 
   showToast('Payment recorded.', 'success');
+  // A new token from here on. The old one covered THIS payment, so a
+  // double-click could not file it twice; the next payment is a different
+  // act, even when it is for the same amount on the same day, and must be
+  // able to be filed on its own.
+  mppSubmissionToken = null;
   setPurchListValue('mppAmount', '');
   setPurchListValue('mppReference', '');
   setPurchListValue('mppNote', '');
+  setPurchListValue('mppChequeNumber', '');
+  setPurchListValue('mppChequeDate', '');
   await loadPurchaseList(user.id);
   await refreshPurchPaymentModal();
 }

@@ -528,12 +528,26 @@ test('PD21 Purchase List offers PDF and Print, and prints from the stored record
   assert.match(LIST_JS, /sort_order \|\| 0\) - \(b\.sort_order \|\| 0\)/, 'lines print in their saved order');
 });
 
+// An asset's cache key is pinned as a FLOOR, not an exact number: the key
+// has to move when the file changes, and a later feature changing the same
+// file moves it again. What must never happen is a page serving it at a key
+// from before this feature landed.
+function loadsAtLeast(html, asset, floor, where) {
+  const at = html.indexOf(asset + '?v=');
+  if (at < 0) throw new Error(where + ' does not load ' + asset);
+  const v = parseInt(html.slice(at + asset.length + 3), 10);
+  if (!(v >= floor)) {
+    throw new Error(where + ' serves ' + asset + ' at v=' + v + ', older than v=' + floor);
+  }
+  return true;
+}
+
 test('PD22 purchase-list.html loads jsPDF, autoTable and the renderer at its cache keys', () => {
-  for (const key of ['jspdf.umd.min.js', 'jspdf.plugin.autotable.min.js',
-                     'client/js/pages/purchase-pdf.js?v=1',
-                     'client/js/pages/purchase-list.js?v=31']) {
+  for (const key of ['jspdf.umd.min.js', 'jspdf.plugin.autotable.min.js']) {
     assert.ok(LIST_HTML.includes(key), 'purchase-list.html loads ' + key);
   }
+  assert.ok(loadsAtLeast(LIST_HTML, 'client/js/pages/purchase-pdf.js', 1, 'purchase-list.html'));
+  assert.ok(loadsAtLeast(LIST_HTML, 'client/js/pages/purchase-list.js', 31, 'purchase-list.html'));
   // The renderer has to be parsed before the list that calls it.
   assert.ok(LIST_HTML.indexOf('purchase-pdf.js') < LIST_HTML.indexOf('purchase-list.js'));
   assert.ok(LIST_HTML.indexOf('jspdf.umd.min.js') < LIST_HTML.indexOf('purchase-pdf.js'));

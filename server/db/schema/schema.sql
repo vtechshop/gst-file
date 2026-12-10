@@ -717,6 +717,37 @@ CREATE INDEX IF NOT EXISTS idx_invoice_items_invoice ON invoice_items(invoice_id
 -- New index (hsn_code)
 CREATE INDEX IF NOT EXISTS idx_invoice_items_hsn_code ON invoice_items(user_id, hsn_code);
 
+-- ── Business bank accounts (the accounts WE pay suppliers from) ──
+--
+-- Declared BEFORE payments, which references it.
+--
+-- Not to be confused with profiles.bank_* , which is the account printed on
+-- an invoice so a CUSTOMER can pay US. Those stay where they are.
+--
+-- user_id is ON DELETE RESTRICT rather than CASCADE: a bank account is part
+-- of the record of every payment that names it.
+--
+-- No column exists here for a password, PIN or OTP, and none may be added.
+CREATE TABLE IF NOT EXISTS bank_accounts (
+  id UUID DEFAULT uuid_generate_v4() PRIMARY KEY,
+  user_id UUID REFERENCES users(id) ON DELETE RESTRICT NOT NULL,
+  nickname TEXT NOT NULL,
+  bank_name TEXT NOT NULL,
+  account_holder TEXT,
+  account_number TEXT NOT NULL,
+  ifsc TEXT,
+  branch TEXT,
+  -- Deactivated, never deleted, so historical payments keep their account.
+  is_active BOOLEAN NOT NULL DEFAULT true,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_bank_accounts_user_active
+  ON bank_accounts(user_id, is_active);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_bank_accounts_user_nickname
+  ON bank_accounts(user_id, lower(btrim(nickname)));
+
 -- ── Payment History (itemized ledger behind
 --    b2b_invoices/b2c_invoices/purchases.amount_paid/payment_status) ───
 CREATE TABLE IF NOT EXISTS payments (
@@ -730,12 +761,64 @@ CREATE TABLE IF NOT EXISTS payments (
   payment_date DATE NOT NULL DEFAULT CURRENT_DATE,
   reference_number TEXT,
   note TEXT,
-  created_at TIMESTAMPTZ DEFAULT NOW()
+  -- Which of OUR accounts the money moved through. NULL on every payment
+  -- recorded before bank accounts existed, and on cash, which does not come
+  -- from an account at all. See migration_bank_accounts.sql.
+  bank_account_id UUID REFERENCES bank_accounts(id) ON DELETE RESTRICT,
+  -- Idempotency. One submission's token, and the position of this payment
+  -- within that submission, so a retried request cannot file money twice.
+  client_token UUID,
+  client_seq SMALLINT,
+  -- Cheque tracking. A cheque is a promise, not a receipt: it is recorded
+  -- Pending, and only a Cleared cheque counts towards amount_paid. See
+  -- migration_cheque_tracking.sql and the two sum sites in routes/payments.js.
+  --
+  -- All five are NULL on every non-cheque row, and on cheques recorded before
+  -- that migration — which the router reads as cleared, so their arithmetic
+  -- is unchanged and their history is not invented.
+  cheque_number TEXT,
+  cheque_date DATE,
+  cheque_status TEXT,
+  cheque_status_at TIMESTAMPTZ,
+  -- Who last moved the status. Deliberately NOT a foreign key: two migrations
+  -- assert over the foreign-key graph pointing at users(id), by count and by
+  -- delete action, and a 51st edge would perturb gates this has no business
+  -- touching.
+  cheque_status_by UUID,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  -- Shape rules, each exempting the rows that predate cheque tracking. A
+  -- legacy cheque has a NULL cheque_number, so all three are true of it.
+  CONSTRAINT payments_cheque_status_values
+    CHECK (cheque_status IS NULL OR cheque_status IN ('pending','cleared','bounced')),
+  CONSTRAINT payments_cheque_fields_need_cheque
+    CHECK (method = 'cheque'
+           OR (cheque_number    IS NULL
+           AND cheque_date      IS NULL
+           AND cheque_status    IS NULL
+           AND cheque_status_at IS NULL
+           AND cheque_status_by IS NULL)),
+  -- A cheque recorded from now on names its number, date, status and the
+  -- account it is drawn on. The database holding the API to its own rule.
+  CONSTRAINT payments_cheque_complete
+    CHECK (cheque_number IS NULL
+           OR (cheque_date    IS NOT NULL
+           AND cheque_status   IS NOT NULL
+           AND bank_account_id IS NOT NULL))
 );
 
 CREATE INDEX IF NOT EXISTS idx_payments_invoice ON payments(invoice_id, invoice_type);
 -- New index (date)
 CREATE INDEX IF NOT EXISTS idx_payments_date ON payments(user_id, payment_date);
+CREATE INDEX IF NOT EXISTS idx_payments_bank_account ON payments(bank_account_id);
+-- Idempotency backstop: one (token, position) per tenant. Partial, because
+-- every payment recorded before tokens existed has none.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_user_client_token
+  ON payments(user_id, client_token, client_seq)
+  WHERE client_token IS NOT NULL;
+-- Only the cheques still in the air: what the over-commitment guard reads.
+CREATE INDEX IF NOT EXISTS idx_payments_cheque_pending
+  ON payments(user_id, cheque_date)
+  WHERE cheque_status = 'pending';
 
 -- ── Invoice Series Migration log ──────────────────────
 --    Every bulk change of invoice_source: when, by whom, over which
