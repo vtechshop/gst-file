@@ -639,6 +639,17 @@ CREATE TABLE IF NOT EXISTS products (
   gst_overrides JSONB NOT NULL DEFAULT '{}'::jsonb,
   supply_bundle TEXT NOT NULL DEFAULT 'none',   -- none | composite | mixed
   principal_gst_rate DECIMAL(5,2),              -- composite supplies only
+  -- The level this product should be reordered at, from
+  -- migration_stock_ledger.sql. NULL means no level was set, which is
+  -- every product raised before the ledger existed. Note there is no
+  -- track_stock flag: stock IS NULL already carries that meaning and a
+  -- second flag would be a second source of truth for one fact.
+  reorder_level DECIMAL(15,3),
+  -- Whether units of this product are tracked individually, from
+  -- migration_stock_serials.sql. FALSE for every existing product on
+  -- purpose: defaulting it TRUE would make a product that already holds
+  -- stock claim serials nobody has entered.
+  serial_tracking BOOLEAN NOT NULL DEFAULT FALSE,
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
@@ -925,162 +936,6 @@ CREATE TABLE IF NOT EXISTS vendors (
 CREATE INDEX IF NOT EXISTS idx_vendors_name ON vendors(user_id, name);
 CREATE INDEX IF NOT EXISTS idx_vendors_gstin ON vendors(user_id, gstin);
 
--- ── Purchases (header) ────────────────────────────────
-CREATE TABLE IF NOT EXISTS purchases (
-  id UUID DEFAULT uuid_generate_v4() PRIMARY KEY,
-  user_id UUID REFERENCES users(id) ON DELETE RESTRICT NOT NULL,
-  created_by UUID REFERENCES users(id) ON DELETE SET NULL,
-  vendor_id UUID REFERENCES vendors(id) ON DELETE SET NULL,
-  vendor_name TEXT NOT NULL,
-  vendor_gstin TEXT,
-  phone TEXT,
-  address TEXT,
-  state TEXT,
-  -- Same vocabulary as customers.gst_category — one list of categories in
-  -- the application, not two. NULL reads as 'regular', which is what every
-  -- row written before this column existed already meant.
-  gst_category TEXT,
-  district TEXT,
-  purchase_number TEXT NOT NULL,
-  purchase_date DATE NOT NULL,
-  taxable_amount DECIMAL(15,2) NOT NULL,
-  gst_percentage DECIMAL(5,2) NOT NULL,
-  gst_amount DECIMAL(15,2) NOT NULL,
-  total_amount DECIMAL(15,2) NOT NULL,
-  supply_type TEXT NOT NULL CHECK (supply_type IN ('intrastate','interstate')),
-  igst DECIMAL(15,2) DEFAULT 0,
-  cgst DECIMAL(15,2) DEFAULT 0,
-  sgst DECIMAL(15,2) DEFAULT 0,
-  -- Transport charge, from migration_purchase_transport_charge.sql. An optional
-  -- freight charge the VENDOR billed, at the rate the vendor's own document
-  -- states -- which is why the rate is stored here and derived on a tax
-  -- invoice: there this business sets the rate, here the vendor already did.
-  -- NULL means no freight was billed; 0 means it was billed and was free.
-  -- The CGST/SGST/IGST split lives in the igst/cgst/sgst columns above,
-  -- decided by supply_type exactly as every line's split is.
-  transport_charge NUMERIC(14,2),
-  transport_gst_rate NUMERIC(5,2),
-  transport_gst_amount NUMERIC(14,2),
-  CONSTRAINT purchases_transport_charge_nonneg
-    CHECK (transport_charge IS NULL OR transport_charge >= 0),
-  CONSTRAINT purchases_transport_gst_rate_range
-    CHECK (transport_gst_rate IS NULL OR (transport_gst_rate >= 0 AND transport_gst_rate <= 100)),
-  CONSTRAINT purchases_transport_gst_nonneg
-    CHECK (transport_gst_amount IS NULL OR transport_gst_amount >= 0),
-  payment_status TEXT NOT NULL DEFAULT 'unpaid' CHECK (payment_status IN ('unpaid','partial','paid')),
-  amount_paid DECIMAL(15,2) NOT NULL DEFAULT 0,
-  created_at TIMESTAMPTZ DEFAULT NOW(),
-  updated_at TIMESTAMPTZ DEFAULT NOW()
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_purchases_number_active ON purchases(user_id, purchase_number);
-CREATE INDEX IF NOT EXISTS idx_purchases_date ON purchases(user_id, purchase_date);
-CREATE INDEX IF NOT EXISTS idx_purchases_vendor_name ON purchases(user_id, vendor_name);
-
--- ── Purchase Line Items ────────────────────────────────
-CREATE TABLE IF NOT EXISTS purchase_items (
-  id UUID DEFAULT uuid_generate_v4() PRIMARY KEY,
-  user_id UUID REFERENCES users(id) ON DELETE RESTRICT NOT NULL,
-  created_by UUID REFERENCES users(id) ON DELETE SET NULL,
-  purchase_id UUID NOT NULL,
-  product_id UUID REFERENCES products(id) ON DELETE SET NULL,
-  product_name TEXT NOT NULL,
-  hsn_code TEXT,
-  unit TEXT,
-  quantity DECIMAL(15,3) NOT NULL DEFAULT 1,
-  rate DECIMAL(15,2) NOT NULL DEFAULT 0,
-  discount_percentage DECIMAL(5,2) NOT NULL DEFAULT 0,
-  gst_percentage DECIMAL(5,2) NOT NULL DEFAULT 0,
-  taxable_value DECIMAL(15,2) NOT NULL DEFAULT 0,
-  gst_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
-  igst DECIMAL(15,2) DEFAULT 0,
-  cgst DECIMAL(15,2) DEFAULT 0,
-  sgst DECIMAL(15,2) DEFAULT 0,
-  total_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
-  -- The line carries its own treatment: a product reclassified later
-  -- must not change a return already filed.
-  gst_treatment TEXT NOT NULL DEFAULT 'taxable',
-  cess_rate DECIMAL(6,3) NOT NULL DEFAULT 0,
-  cess_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
-  sort_order INTEGER NOT NULL DEFAULT 0,
-  created_at TIMESTAMPTZ DEFAULT NOW(),
-  updated_at TIMESTAMPTZ DEFAULT NOW()
-);
-
-CREATE INDEX IF NOT EXISTS idx_purchase_items_purchase ON purchase_items(purchase_id);
-
--- ── Purchase Returns (header) ─────────────────────────
-CREATE TABLE IF NOT EXISTS purchase_returns (
-  id UUID DEFAULT uuid_generate_v4() PRIMARY KEY,
-  user_id UUID REFERENCES users(id) ON DELETE RESTRICT NOT NULL,
-  created_by UUID REFERENCES users(id) ON DELETE SET NULL,
-  vendor_id UUID REFERENCES vendors(id) ON DELETE SET NULL,
-  vendor_name TEXT NOT NULL,
-  vendor_gstin TEXT,
-  state TEXT,
-  return_number TEXT NOT NULL,
-  return_date DATE NOT NULL,
-  original_purchase_id UUID,
-  original_purchase_number TEXT,
-  reason TEXT,
-  taxable_amount DECIMAL(15,2) NOT NULL,
-  gst_percentage DECIMAL(5,2) NOT NULL,
-  gst_amount DECIMAL(15,2) NOT NULL,
-  total_amount DECIMAL(15,2) NOT NULL,
-  supply_type TEXT NOT NULL CHECK (supply_type IN ('intrastate','interstate')),
-  igst DECIMAL(15,2) DEFAULT 0,
-  cgst DECIMAL(15,2) DEFAULT 0,
-  sgst DECIMAL(15,2) DEFAULT 0,
-  created_at TIMESTAMPTZ DEFAULT NOW(),
-  updated_at TIMESTAMPTZ DEFAULT NOW()
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_purchase_returns_number_active ON purchase_returns(user_id, return_number);
-CREATE INDEX IF NOT EXISTS idx_purchase_returns_date ON purchase_returns(user_id, return_date);
-
--- ── Purchase Return Line Items ─────────────────────────
-CREATE TABLE IF NOT EXISTS purchase_return_items (
-  id UUID DEFAULT uuid_generate_v4() PRIMARY KEY,
-  user_id UUID REFERENCES users(id) ON DELETE RESTRICT NOT NULL,
-  created_by UUID REFERENCES users(id) ON DELETE SET NULL,
-  return_id UUID NOT NULL,
-  product_id UUID REFERENCES products(id) ON DELETE SET NULL,
-  product_name TEXT NOT NULL,
-  hsn_code TEXT,
-  unit TEXT,
-  quantity DECIMAL(15,3) NOT NULL DEFAULT 1,
-  rate DECIMAL(15,2) NOT NULL DEFAULT 0,
-  discount_percentage DECIMAL(5,2) NOT NULL DEFAULT 0,
-  gst_percentage DECIMAL(5,2) NOT NULL DEFAULT 0,
-  taxable_value DECIMAL(15,2) NOT NULL DEFAULT 0,
-  gst_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
-  igst DECIMAL(15,2) DEFAULT 0,
-  cgst DECIMAL(15,2) DEFAULT 0,
-  sgst DECIMAL(15,2) DEFAULT 0,
-  total_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
-  -- The line carries its own treatment: a product reclassified later
-  -- must not change a return already filed.
-  gst_treatment TEXT NOT NULL DEFAULT 'taxable',
-  cess_rate DECIMAL(6,3) NOT NULL DEFAULT 0,
-  cess_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
-  sort_order INTEGER NOT NULL DEFAULT 0,
-  created_at TIMESTAMPTZ DEFAULT NOW(),
-  updated_at TIMESTAMPTZ DEFAULT NOW()
-);
-
-CREATE INDEX IF NOT EXISTS idx_purchase_return_items_return ON purchase_return_items(return_id);
-
--- ══ Purchase Orders and the Stock ledger ══
--- These arrived as migrations after the first consolidation of this file and
--- were, for a time, missing from it: a database built from schema.sql alone
--- had neither, while the application required both. Declared here so this
--- file is once again the complete current baseline.
---
--- Order below is fixed by the foreign keys, not by preference:
---   stock_locations before stock_balances and stock_movements.location_id
---   purchase_orders before purchase_order_items before stock_serials
---   stock_serials   before stock_movements.serial_id
-
 -- ── Purchase Orders (header) ──────────────────────────
 -- A pre-document: it commits to buying, moves no stock, and is numbered
 -- from the document book (documents.js), unlike purchases which are typed.
@@ -1182,6 +1037,188 @@ CREATE TABLE IF NOT EXISTS purchase_order_items (
 
 CREATE INDEX IF NOT EXISTS idx_purchase_order_items_parent
   ON purchase_order_items (purchase_order_id, sort_order);
+
+-- ── Purchases (header) ────────────────────────────────
+CREATE TABLE IF NOT EXISTS purchases (
+  id UUID DEFAULT uuid_generate_v4() PRIMARY KEY,
+  user_id UUID REFERENCES users(id) ON DELETE RESTRICT NOT NULL,
+  created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+  vendor_id UUID REFERENCES vendors(id) ON DELETE SET NULL,
+  vendor_name TEXT NOT NULL,
+  vendor_gstin TEXT,
+  phone TEXT,
+  address TEXT,
+  state TEXT,
+  -- Same vocabulary as customers.gst_category — one list of categories in
+  -- the application, not two. NULL reads as 'regular', which is what every
+  -- row written before this column existed already meant.
+  gst_category TEXT,
+  district TEXT,
+  purchase_number TEXT NOT NULL,
+  purchase_date DATE NOT NULL,
+  taxable_amount DECIMAL(15,2) NOT NULL,
+  gst_percentage DECIMAL(5,2) NOT NULL,
+  gst_amount DECIMAL(15,2) NOT NULL,
+  total_amount DECIMAL(15,2) NOT NULL,
+  supply_type TEXT NOT NULL CHECK (supply_type IN ('intrastate','interstate')),
+  igst DECIMAL(15,2) DEFAULT 0,
+  cgst DECIMAL(15,2) DEFAULT 0,
+  sgst DECIMAL(15,2) DEFAULT 0,
+  -- Transport charge, from migration_purchase_transport_charge.sql. An optional
+  -- freight charge the VENDOR billed, at the rate the vendor's own document
+  -- states -- which is why the rate is stored here and derived on a tax
+  -- invoice: there this business sets the rate, here the vendor already did.
+  -- NULL means no freight was billed; 0 means it was billed and was free.
+  -- The CGST/SGST/IGST split lives in the igst/cgst/sgst columns above,
+  -- decided by supply_type exactly as every line's split is.
+  transport_charge NUMERIC(14,2),
+  transport_gst_rate NUMERIC(5,2),
+  transport_gst_amount NUMERIC(14,2),
+  CONSTRAINT purchases_transport_charge_nonneg
+    CHECK (transport_charge IS NULL OR transport_charge >= 0),
+  CONSTRAINT purchases_transport_gst_rate_range
+    CHECK (transport_gst_rate IS NULL OR (transport_gst_rate >= 0 AND transport_gst_rate <= 100)),
+  CONSTRAINT purchases_transport_gst_nonneg
+    CHECK (transport_gst_amount IS NULL OR transport_gst_amount >= 0),
+  payment_status TEXT NOT NULL DEFAULT 'unpaid' CHECK (payment_status IN ('unpaid','partial','paid')),
+  amount_paid DECIMAL(15,2) NOT NULL DEFAULT 0,
+  -- The order this purchase received goods against, from
+  -- migration_purchase_orders.sql. SET NULL rather than CASCADE:
+  -- cancelling an order must never delete a purchase that really
+  -- happened, and the purchase's own stock movement stays valid whatever
+  -- becomes of the order. NULL is an ordinary purchase, typed directly.
+  purchase_order_id UUID REFERENCES purchase_orders(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_purchases_number_active ON purchases(user_id, purchase_number);
+CREATE INDEX IF NOT EXISTS idx_purchases_date ON purchases(user_id, purchase_date);
+CREATE INDEX IF NOT EXISTS idx_purchases_vendor_name ON purchases(user_id, vendor_name);
+-- Partial: an ordinary purchase has no order and never appears here.
+CREATE INDEX IF NOT EXISTS idx_purchases_purchase_order
+  ON purchases (purchase_order_id) WHERE purchase_order_id IS NOT NULL;
+
+-- ── Purchase Line Items ────────────────────────────────
+CREATE TABLE IF NOT EXISTS purchase_items (
+  id UUID DEFAULT uuid_generate_v4() PRIMARY KEY,
+  user_id UUID REFERENCES users(id) ON DELETE RESTRICT NOT NULL,
+  created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+  purchase_id UUID NOT NULL,
+  product_id UUID REFERENCES products(id) ON DELETE SET NULL,
+  product_name TEXT NOT NULL,
+  hsn_code TEXT,
+  unit TEXT,
+  quantity DECIMAL(15,3) NOT NULL DEFAULT 1,
+  rate DECIMAL(15,2) NOT NULL DEFAULT 0,
+  discount_percentage DECIMAL(5,2) NOT NULL DEFAULT 0,
+  gst_percentage DECIMAL(5,2) NOT NULL DEFAULT 0,
+  taxable_value DECIMAL(15,2) NOT NULL DEFAULT 0,
+  gst_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+  igst DECIMAL(15,2) DEFAULT 0,
+  cgst DECIMAL(15,2) DEFAULT 0,
+  sgst DECIMAL(15,2) DEFAULT 0,
+  total_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+  -- The line carries its own treatment: a product reclassified later
+  -- must not change a return already filed.
+  gst_treatment TEXT NOT NULL DEFAULT 'taxable',
+  cess_rate DECIMAL(6,3) NOT NULL DEFAULT 0,
+  cess_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  -- The order LINE this line received against, from
+  -- migration_purchase_order_line_link.sql. SET NULL for the same reason
+  -- as purchases.purchase_order_id, and more sharply: purchase_order_items
+  -- cascades from purchase_orders, so a CASCADE here would mean deleting
+  -- an order deletes the lines of purchases made against it. NULL means
+  -- this line was not received against a known order line, which is the
+  -- truth for every purchase raised before the column existed.
+  purchase_order_item_id UUID REFERENCES purchase_order_items(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_purchase_items_purchase ON purchase_items(purchase_id);
+-- Partial too: the reversal path looks lines up by this column, and only
+-- linked rows are of any use to it.
+CREATE INDEX IF NOT EXISTS idx_purchase_items_purchase_order_item
+  ON purchase_items (purchase_order_item_id)
+  WHERE purchase_order_item_id IS NOT NULL;
+
+-- ── Purchase Returns (header) ─────────────────────────
+CREATE TABLE IF NOT EXISTS purchase_returns (
+  id UUID DEFAULT uuid_generate_v4() PRIMARY KEY,
+  user_id UUID REFERENCES users(id) ON DELETE RESTRICT NOT NULL,
+  created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+  vendor_id UUID REFERENCES vendors(id) ON DELETE SET NULL,
+  vendor_name TEXT NOT NULL,
+  vendor_gstin TEXT,
+  state TEXT,
+  return_number TEXT NOT NULL,
+  return_date DATE NOT NULL,
+  original_purchase_id UUID,
+  original_purchase_number TEXT,
+  reason TEXT,
+  taxable_amount DECIMAL(15,2) NOT NULL,
+  gst_percentage DECIMAL(5,2) NOT NULL,
+  gst_amount DECIMAL(15,2) NOT NULL,
+  total_amount DECIMAL(15,2) NOT NULL,
+  supply_type TEXT NOT NULL CHECK (supply_type IN ('intrastate','interstate')),
+  igst DECIMAL(15,2) DEFAULT 0,
+  cgst DECIMAL(15,2) DEFAULT 0,
+  sgst DECIMAL(15,2) DEFAULT 0,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_purchase_returns_number_active ON purchase_returns(user_id, return_number);
+CREATE INDEX IF NOT EXISTS idx_purchase_returns_date ON purchase_returns(user_id, return_date);
+
+-- ── Purchase Return Line Items ─────────────────────────
+CREATE TABLE IF NOT EXISTS purchase_return_items (
+  id UUID DEFAULT uuid_generate_v4() PRIMARY KEY,
+  user_id UUID REFERENCES users(id) ON DELETE RESTRICT NOT NULL,
+  created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+  return_id UUID NOT NULL,
+  product_id UUID REFERENCES products(id) ON DELETE SET NULL,
+  product_name TEXT NOT NULL,
+  hsn_code TEXT,
+  unit TEXT,
+  quantity DECIMAL(15,3) NOT NULL DEFAULT 1,
+  rate DECIMAL(15,2) NOT NULL DEFAULT 0,
+  discount_percentage DECIMAL(5,2) NOT NULL DEFAULT 0,
+  gst_percentage DECIMAL(5,2) NOT NULL DEFAULT 0,
+  taxable_value DECIMAL(15,2) NOT NULL DEFAULT 0,
+  gst_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+  igst DECIMAL(15,2) DEFAULT 0,
+  cgst DECIMAL(15,2) DEFAULT 0,
+  sgst DECIMAL(15,2) DEFAULT 0,
+  total_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+  -- The line carries its own treatment: a product reclassified later
+  -- must not change a return already filed.
+  gst_treatment TEXT NOT NULL DEFAULT 'taxable',
+  cess_rate DECIMAL(6,3) NOT NULL DEFAULT 0,
+  cess_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_purchase_return_items_return ON purchase_return_items(return_id);
+
+-- ══ Purchase Orders and the Stock ledger ══
+-- These arrived as migrations after the first consolidation of this file and
+-- were, for a time, missing from it: a database built from schema.sql alone
+-- had neither, while the application required both. Declared here so this
+-- file is once again the complete current baseline.
+--
+-- Order below is fixed by the foreign keys, not by preference:
+--   stock_locations before stock_balances and stock_movements.location_id
+--   stock_serials   before stock_movements.serial_id
+--
+-- The purchase_orders pair moved up to sit beside vendors and before
+-- purchases, because purchases and purchase_items each carry a column
+-- pointing at them, and a column belongs with its own table.
+
 
 -- ── Stock locations ───────────────────────────────────
 -- A tenant may have none; stock then has no location and the columns
@@ -2431,12 +2468,23 @@ CREATE TABLE IF NOT EXISTS warranties (
   extended_until DATE,
   extension_reason TEXT,
   notes TEXT,
+  -- The individual unit this warranty covers, from
+  -- migration_stock_serial_links.sql. The warranty points at the serial
+  -- rather than the other way round, which leaves the serial
+  -- authoritative and the warranty a reader of it. ON DELETE SET NULL for
+  -- the same reason the purchase line link uses it: losing the reference
+  -- must never take the warranty with it.
+  serial_id UUID REFERENCES stock_serials(id) ON DELETE SET NULL,
 
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
 CREATE INDEX IF NOT EXISTS idx_warranties_user ON warranties(user_id);
+-- Partial: a warranty on counted goods names no unit and is of no use here.
+CREATE INDEX IF NOT EXISTS idx_warranties_serial
+  ON warranties (serial_id)
+  WHERE serial_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_warranties_invoice ON warranties(user_id, invoice_type, invoice_id);
 CREATE INDEX IF NOT EXISTS idx_warranties_until ON warranties(user_id, warranty_until);
 

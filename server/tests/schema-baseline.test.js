@@ -370,3 +370,121 @@ dbTest('T3 a database built from schema.sql alone has the transport shape the mi
     await admin(`DROP DATABASE IF EXISTS ${DBN}`);
   }
 });
+
+// ══════════════════════════════════════════════════════════════════
+//  A — every column a migration adds, not just the ones we remembered
+// ══════════════════════════════════════════════════════════════════
+//
+// S1 holds for TABLES and T1 holds for the transport COLUMNS of one
+// feature. Neither held for columns in general, and five had gone missing
+// by the time anybody looked:
+//
+//   purchases.purchase_order_id            a purchase could not name its order
+//   purchase_items.purchase_order_item_id  nor a line its order line
+//   products.reorder_level                 no reorder level
+//   products.serial_tracking               serial tracking could not be enabled
+//   warranties.serial_id                   a warranty could not name its unit
+//
+// Production had all five, because production was built by the migrations.
+// It was schema.sql that was behind, so a database built from it alone was
+// one the application could not run against — the same failure S1 was
+// written for, one level down.
+//
+// A1 is T1 generalised: every ADD COLUMN in every applied migration, no
+// feature list. A4 and A5 keep the conditions that make A1 satisfiable at
+// all — purchases is declared before purchase_orders used to be, so the
+// pair had to move up rather than be bolted on with an ALTER.
+
+function abTableBody(name) {
+  const m = new RegExp('CREATE TABLE IF NOT EXISTS ' + name + '\\s*\\(([\\s\\S]*?)\\n\\);').exec(SCHEMA);
+  return m ? m[1] : null;
+}
+function abDeclares(table, column) {
+  const body = abTableBody(table);
+  return !!body && new RegExp('^\\s*' + column + '\\s', 'm').test(body);
+}
+
+test('A1 every column a migration adds is declared in schema.sql', () => {
+  const missing = [];
+  for (const file of ORDER) {
+    const sql = fs.readFileSync(path.join(MIGDIR, file), 'utf8');
+    for (const alter of sql.matchAll(/ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:public\.)?(\w+)([\s\S]*?);/gi)) {
+      const table = alter[1];
+      for (const add of alter[2].matchAll(/ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?(\w+)/gi)) {
+        if (!abDeclares(table, add[1])) missing.push(`${table}.${add[1]} (from ${file})`);
+      }
+    }
+  }
+  assert.deepStrictEqual(missing, [],
+    'schema.sql must declare every column the migrations add. A column that exists only in a '
+    + 'migration means a database built from schema.sql is missing it, and the query that reads '
+    + 'it fails — exactly how the purchase-order links and the stock flags went missing.');
+});
+
+test('A2 the five repaired columns carry the delete action they have in production', () => {
+  // Each link is SET NULL, and each for the same reason: losing the thing
+  // pointed at must never delete the record pointing at it. A purchase
+  // outlives the order that prompted it; a warranty outlives the serial.
+  for (const [table, column, refs] of [
+    ['purchases', 'purchase_order_id', 'purchase_orders'],
+    ['purchase_items', 'purchase_order_item_id', 'purchase_order_items'],
+    ['warranties', 'serial_id', 'stock_serials']
+  ]) {
+    const body = abTableBody(table);
+    assert.ok(body, table + ' is not declared');
+    assert.match(body,
+      new RegExp('^\\s*' + column + '\\s+UUID\\s+REFERENCES\\s+' + refs + '\\(id\\)\\s+ON DELETE SET NULL,?\\s*$', 'm'),
+      table + '.' + column + ' must reference ' + refs + '(id) ON DELETE SET NULL');
+  }
+  assert.ok(abDeclares('products', 'reorder_level'), 'products.reorder_level');
+  assert.ok(abDeclares('products', 'serial_tracking'), 'products.serial_tracking');
+});
+
+test('A3 their indexes are declared, and are partial as the migrations made them', () => {
+  // An ordinary purchase has no order and a warranty on counted goods
+  // names no unit; neither belongs in the index that serves the link.
+  for (const idx of ['idx_purchases_purchase_order', 'idx_purchase_items_purchase_order_item',
+    'idx_warranties_serial']) {
+    const m = new RegExp('CREATE INDEX IF NOT EXISTS ' + idx + '[\\s\\S]{0,160}?;').exec(SCHEMA);
+    assert.ok(m, idx + ' is missing from schema.sql');
+    assert.match(m[0], /WHERE \w+ IS NOT NULL/, idx + ' must be partial');
+  }
+});
+
+test('A4 every foreign key points at a table declared earlier in the file', () => {
+  // schema.sql runs top to bottom on an empty database, so a REFERENCES to
+  // a table declared further down fails outright. This invariant is what
+  // forces a column to be declarable beside its own table, which is what
+  // A1 depends on.
+  const tables = [...SCHEMA.matchAll(/CREATE TABLE IF NOT EXISTS (\w+)\s*\(/g)]
+    .map(m => ({ name: m[1], at: m.index }));
+  const at = new Map(tables.map(t => [t.name, t.at]));
+  const problems = [];
+  for (const t of tables) {
+    const body = abTableBody(t.name);
+    if (!body) continue;
+    for (const ref of body.matchAll(/REFERENCES\s+(\w+)\s*\(/g)) {
+      const target = ref[1];
+      if (target === t.name) continue;                       // self-reference
+      if (!at.has(target)) problems.push(`${t.name} -> ${target} (never declared)`);
+      else if (at.get(target) > t.at) problems.push(`${t.name} -> ${target} (declared later)`);
+    }
+  }
+  assert.deepStrictEqual(problems, []);
+});
+
+test('A5 schema.sql declares, it does not patch', () => {
+  // No ALTER TABLE. A column bolted on hundreds of lines from its own table
+  // is how five went missing without anyone noticing: the CREATE TABLE read
+  // as complete when it was not. purchase_orders moved above purchases for
+  // this reason rather than being added by ALTER afterwards.
+  assert.strictEqual(/^ALTER TABLE/m.test(SCHEMA), false,
+    'a column belongs inside its table, not in an ALTER further down');
+  const o = (t) => SCHEMA.indexOf('CREATE TABLE IF NOT EXISTS ' + t + ' (');
+  assert.ok(o('purchase_order_items') > o('purchase_orders'), 'order lines follow their order');
+  assert.ok(o('purchases') > o('purchase_order_items'), 'purchases follows both, because it points at them');
+  assert.ok(o('purchase_items') > o('purchase_order_items'), 'and so does purchase_items');
+  assert.ok(o('purchase_orders') > o('vendors') && o('purchase_orders') > o('users'),
+    'its own dependencies still come first');
+  assert.ok(o('stock_serials') > o('purchase_order_items'), 'stock_serials still follows the order lines');
+});
