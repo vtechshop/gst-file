@@ -148,8 +148,17 @@ test('SPB10 the quick-add is offered only to someone whose Save can succeed', ()
       assert.match(html, new RegExp('class="[^"]*\\bd-none\\b[^"]*"[^>]*id="' + id + '"'),
         name + ' starts it hidden');
     });
-  assert.match(INV_JS, /link\.classList\.toggle\('d-none', !isAdmin\)/);
-  assert.match(LIST_JS, /link\.classList\.toggle\('d-none', !isAdmin\)/);
+  // The toggle itself lives in payments.js — one check, called by name from
+  // each screen. It used to be these four lines copied per page, which is a
+  // permission check that gets missed on the page added next.
+  assert.match(PAYJS, /function initManageBankLink\(linkId\)/);
+  assert.match(PAYJS, /link\.classList\.toggle\('d-none', !isAdmin\)/);
+  assert.match(INV_JS, /initManageBankLink\('invManageBankLink'\)/);
+  assert.match(LIST_JS, /initManageBankLink\('mpManageBankLink'\)/);
+  [['invoice-entry', INV_JS], ['invoice-list', LIST_JS]].forEach(([name, js]) => {
+    assert.strictEqual(/link\.classList\.toggle\('d-none', !isAdmin\)/.test(js), false,
+      name + ' must not keep its own copy of the admin check');
+  });
 });
 
 test('SPB11 a new account fills only an empty picker', () => {

@@ -367,7 +367,7 @@ test('IL11 only this page\'s cache key moved', () => {
   assert.equal(Object.values(keys).filter((v) => v === '44').length, 1,
     'the key is unused elsewhere, so no page can serve a cached copy of the old stylesheet to this one');
   // This page's own script was not touched, so its key must not have moved.
-  assert.ok(HTML.includes('client/js/pages/invoice-list.js?v=35'));
+  assert.ok(HTML.includes('client/js/pages/invoice-list.js?v=36'));
   // utils.js and profile.js are shared, and the editable proforma counter
   // moved both together (proforma-sequence-edit.test.js SEQ25). Pinned
   // rather than ignored so an accidental bump is still caught here.

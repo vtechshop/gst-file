@@ -677,11 +677,7 @@ async function loadMpBankAccounts() {
   mpBankAccountsFailed = (list === null);
   mpBankAccounts = list || [];
   fillBankAccountSelect(document.getElementById('mpBank'), mpBankAccounts, mpBankAccountsFailed, '');
-  const link = document.getElementById('mpManageBankLink');
-  if (link) {
-    const isAdmin = typeof isAdminUser === 'function' ? isAdminUser() : true;
-    link.classList.toggle('d-none', !isAdmin);
-  }
+  initManageBankLink('mpManageBankLink');
 }
 
 // Cash never names an account and the server refuses one on it; the cheque

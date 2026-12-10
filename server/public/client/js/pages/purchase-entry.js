@@ -55,7 +55,7 @@ async function initPurchaseEntry() {
     // needs them — editing one shows what it recorded and offers no picker.
     await loadPurchBankAccounts();
     resetPurchPaymentRows();
-    initPurchManageBankLink();
+    initManageBankLink('purchManageBankLink');
     document.getElementById('purchVendorName')?.focus();
   }
 
@@ -339,23 +339,13 @@ async function loadPurchBankAccounts() {
   // whatever each one had selected.
   purchPaymentRows().forEach((tr) => {
     const sel = tr.querySelector('.purch-pay-bank');
-    if (sel) fillPurchBankSelect(sel, sel.value);
+    if (sel) fillBankAccountSelect(sel, purchBankAccounts, purchBankAccountsFailed, sel.value);
   });
   renderPurchPaymentPreview();
 }
 
 function purchPaymentRows() {
   return Array.from(document.querySelectorAll('#purchPayBody tr.purch-pay-row'));
-}
-
-// Options are built as DOM nodes rather than markup: a nickname is free
-// text, and a quote or a < in one would otherwise break the row it is in.
-function fillPurchBankSelect(sel, selectedId) {
-  sel.innerHTML = '';
-  sel.appendChild(new Option(purchBankAccountsFailed ? 'Accounts unavailable' : '— None —', ''));
-  (purchBankAccounts || []).forEach((a) => { sel.appendChild(new Option(bankAccountLabel(a), a.id)); });
-  const keep = selectedId && Array.from(sel.options).some((o) => o.value === selectedId);
-  sel.value = keep ? selectedId : '';
 }
 
 // The same six methods the server accepts (METHODS in routes/payments.js),
@@ -477,7 +467,7 @@ function addPurchPaymentRow(prefill) {
   body.appendChild(tr);
 
   fillPurchMethodSelect(methodEl, p.method || 'cash');
-  fillPurchBankSelect(bankEl, p.bankAccountId || '');
+  fillBankAccountSelect(bankEl, purchBankAccounts, purchBankAccountsFailed, p.bankAccountId || '');
   // Dated the purchase itself by default, not today: a bill entered a few
   // days late was paid on its own date, and the ledger should say so.
   dateEl.value = p.date || getPurchText('purchDate') || toISO(new Date());
@@ -1006,185 +996,25 @@ document.addEventListener('keydown', (e) => {
 });
 
 // =============================================
-// Quick Bank Account manager — the "Manage Bank Accounts" gear beside
-// "Payment to Vendor", mirroring the "Manage Categories" gear on Expenses.
+// The "Manage Bank Accounts" gear beside "Payment to Vendor".
 //
 // Why it exists: the Bank Account picker is useless until an account is
 // saved, and the only place to save one was bank-accounts.html. Sending
 // someone there mid-entry throws away the purchase they were typing. So the
 // add/edit form comes to them instead.
 //
-// Deliberately add/edit only. Deactivating and deleting stay on the full
-// page: both change what payment history can name, and a modal opened to
-// unblock one payment is the wrong place to invite that.
+// The form itself lives in payments.js and is shared with the sales screens
+// — it used to be a second copy here, which meant two IFSC checks, two
+// duplicate-nickname guards and two chances to disagree about what a valid
+// account is. All this page supplies is what to do once one is saved.
 // =============================================
-const PURCH_IFSC_RE = /^[A-Z]{4}0[A-Z0-9]{6}$/;
-let purchBankEditId = null;
-let purchBankManagerRows = [];
-
-// Creating or editing a bank account is adminOnly on the server (the
-// settings module owns /bank_accounts; an employee with Payments is granted
-// GET and nothing else). So the link is drawn only for an owner — offering
-// it to an employee would promise a form whose Save can only 403.
-function initPurchManageBankLink() {
-  const link = document.getElementById('purchManageBankLink');
-  if (!link) return;
-  const isAdmin = typeof isAdminUser === 'function' ? isAdminUser() : true;
-  link.classList.toggle('d-none', !isAdmin);
-}
-
 function openPurchBankManager() {
-  const isAdmin = typeof isAdminUser === 'function' ? isAdminUser() : true;
-  if (!isAdmin) {
-    showToast('Only an account owner can add or edit bank accounts.', 'warning');
-    return;
-  }
-  document.getElementById('purchBankModal')?.classList.add('open');
-  resetPurchBankForm();
-  renderPurchBankManagerList();
-  document.getElementById('pbNickname')?.focus();
-}
-
-function closePurchBankManager() {
-  document.getElementById('purchBankModal')?.classList.remove('open');
-}
-
-// Inactive accounts are listed too, greyed, so that an account someone
-// deactivated is not re-added under a second nickname by mistake.
-async function renderPurchBankManagerList() {
-  const list = document.getElementById('pbList');
-  if (!list) return;
-  list.innerHTML = '<p class="text-muted-sm">Loading&hellip;</p>';
-  const rows = await loadAllBankAccounts();
-  if (rows === null) {
-    list.innerHTML = '<p class="text-danger fs-12">Could not load your bank accounts. Check the connection and reopen this window.</p>';
-    purchBankManagerRows = [];
-    return;
-  }
-  purchBankManagerRows = rows;
-  if (!rows.length) {
-    list.innerHTML = '<p class="text-muted-sm">No bank accounts yet. Add the first one below — a bank transfer or cheque cannot be recorded without one.</p>';
-    return;
-  }
-  list.innerHTML = rows.map((r) => `
-      <div class="mini-list-row">
-        <span${r.is_active === false ? ' class="text-muted-sm"' : ''}>
-          <b>${escItemHtml(r.nickname)}</b>
-          &middot; ${escItemHtml(r.bank_name)}
-          &middot; ${escItemHtml(maskAccountNumber(r.account_number))}${r.is_active === false ? ' &middot; inactive' : ''}
-        </span>
-        <a href="javascript:void(0)" class="fs-11" onclick="editPurchBankAccount('${escItemHtml(r.id)}')">Edit</a>
-      </div>`).join('');
-}
-
-function onPurchBankIfscInput(el) {
-  el.value = el.value.toUpperCase();
-  const note = document.getElementById('pbIfscNote');
-  if (!note) return;
-  const v = el.value.trim();
-  if (!v) { note.textContent = ''; note.className = 'fs-11 text-muted-sm'; return; }
-  const ok = PURCH_IFSC_RE.test(v);
-  note.textContent = ok ? '✓ Format looks right' : 'Expected 4 letters, a 0, then 6 more (e.g. SBIN0001234)';
-  note.className = ok ? 'fs-11 text-muted-sm' : 'fs-11 text-danger';
-}
-
-function editPurchBankAccount(id) {
-  const row = purchBankManagerRows.find((r) => r.id === id);
-  if (!row) return;
-  purchBankEditId = id;
-  const set = (elId, val) => { const el = document.getElementById(elId); if (el) el.value = val || ''; };
-  set('pbNickname', row.nickname);
-  set('pbBankName', row.bank_name);
-  set('pbHolder', row.account_holder);
-  set('pbNumber', row.account_number);
-  set('pbIfsc', row.ifsc);
-  set('pbBranch', row.branch);
-  const title = document.getElementById('pbFormTitle');
-  if (title) title.textContent = 'Edit Bank Account';
-  const btn = document.getElementById('pbSaveBtn');
-  if (btn) btn.innerHTML = '<i class="fas fa-save"></i> Update Account';
-  document.getElementById('pbNickname')?.focus();
-}
-
-function resetPurchBankForm() {
-  ['pbNickname', 'pbBankName', 'pbHolder', 'pbNumber', 'pbIfsc', 'pbBranch']
-    .forEach((id) => { const el = document.getElementById(id); if (el) el.value = ''; });
-  const note = document.getElementById('pbIfscNote');
-  if (note) { note.textContent = ''; note.className = 'fs-11 text-muted-sm'; }
-  purchBankEditId = null;
-  const title = document.getElementById('pbFormTitle');
-  if (title) title.textContent = 'Add Bank Account';
-  const btn = document.getElementById('pbSaveBtn');
-  if (btn) btn.innerHTML = '<i class="fas fa-save"></i> Save Account';
-}
-
-// Spaces and dashes out, everything else as typed — the same rule
-// bank-accounts.html uses, so the same account entered on either screen
-// reads as one account and the duplicate checks below actually bite.
-function normalisePurchAccountNumber(v) { return String(v || '').replace(/[\s-]+/g, ''); }
-
-function purchBankField(id) { return document.getElementById(id)?.value?.trim() || ''; }
-
-async function savePurchBankAccount() {
-  const user = await getCurrentUser();
-  if (!user) return;
-
-  const nickname = purchBankField('pbNickname');
-  const bankName = purchBankField('pbBankName');
-  const holder = purchBankField('pbHolder');
-  const number = normalisePurchAccountNumber(purchBankField('pbNumber'));
-  const ifsc = purchBankField('pbIfsc').toUpperCase();
-  const branch = purchBankField('pbBranch');
-
-  if (!nickname) { showToast('Give the account a nickname — it is what the payment pickers show.', 'error'); document.getElementById('pbNickname')?.focus(); return; }
-  if (!bankName) { showToast('Bank name is required.', 'error'); document.getElementById('pbBankName')?.focus(); return; }
-  if (!holder) { showToast('Account holder is required.', 'error'); document.getElementById('pbHolder')?.focus(); return; }
-  if (!number) { showToast('Account number is required.', 'error'); document.getElementById('pbNumber')?.focus(); return; }
-  if (ifsc && !PURCH_IFSC_RE.test(ifsc)) {
-    showToast('That IFSC is not in the expected format — correct it (or clear it) before saving.', 'error');
-    document.getElementById('pbIfsc')?.focus();
-    return;
-  }
-
-  // The database refuses a duplicate nickname outright
-  // (idx_bank_accounts_user_nickname). Checking here names the account it
-  // clashes with, which the constraint error cannot.
-  const key = nickname.toLowerCase();
-  const clash = purchBankManagerRows.find((r) => r.id !== purchBankEditId && (r.nickname || '').trim().toLowerCase() === key);
-  if (clash) { showToast('You already have an account nicknamed "' + clash.nickname + '". Pick another nickname.', 'warning'); return; }
-  const sameNumber = purchBankManagerRows.find((r) => r.id !== purchBankEditId && normalisePurchAccountNumber(r.account_number) === number);
-  if (sameNumber) {
-    showToast('Account number already saved as "' + sameNumber.nickname + '". Edit that one instead of adding it twice.', 'warning');
-    return;
-  }
-
-  const payload = {
-    user_id: user.id,
-    nickname, bank_name: bankName, account_holder: holder,
-    account_number: number, ifsc, branch
-  };
-
-  const wasEdit = !!purchBankEditId;
-  const knownIds = purchBankManagerRows.map((r) => r.id);
-  let error;
-  if (wasEdit) {
-    ({ error } = await _supabase.from('bank_accounts').update(payload).eq('id', purchBankEditId));
-  } else {
-    ({ error } = await _supabase.from('bank_accounts').insert({ ...payload, is_active: true }));
-  }
-  if (error) { handleApiError(error, 'Could not save the bank account'); return; }
-
-  showToast(wasEdit ? 'Bank account updated!' : 'Bank account saved!');
-  resetPurchBankForm();
-  await renderPurchBankManagerList();
-  // Refill every picker on the page so the new account is selectable
-  // without a reload. Each row keeps whatever it already had.
-  await loadPurchBankAccounts();
-  if (!wasEdit) {
-    const added = purchBankManagerRows.find((r) => !knownIds.includes(r.id));
+  openBankQuickAdd(async (added) => {
+    await loadPurchBankAccounts();
     if (added) selectPurchBankWhereEmpty(added.id);
-  }
+  });
 }
+
 
 // Fill the new account into rows that need one and have none. Rows that
 // already name an account are left alone: this is a convenience, not a

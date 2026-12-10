@@ -343,8 +343,8 @@ test('BAS15 every page serves the changed assets at their new keys', () => {
   const expected = {
     'shared/access-modules.js': 4,
     'client/js/core/access.js': 4,
-    'client/js/pages/payments.js': 32,
-    'client/js/pages/purchase-entry.js': 37,
+    'client/js/pages/payments.js': 33,
+    'client/js/pages/purchase-entry.js': 38,
     'client/js/pages/purchase-list.js': 34,
     'client/js/pages/bank-accounts.js': 1,
     'client/js/pages/purchase-order-entry.js': 2
@@ -1158,11 +1158,20 @@ test('CHQ15 only an Admin is offered Cleared and Bounced', async () => {
 test('BAS30 the gear is offered beside the payment rows, and opens the manager', () => {
   assert.ok(/id="purchManageBankLink"/.test(PURCHHTML), 'the link exists');
   assert.ok(/Manage Bank Accounts/.test(PURCHHTML), 'and says what it does');
-  assert.ok(/onclick="openPurchBankManager\(\)"/.test(PURCHHTML), 'and opens the modal');
-  assert.ok(/id="purchBankModal"/.test(PURCHHTML), 'which is on the page');
+  assert.ok(/onclick="openPurchBankManager\(\)"/.test(PURCHHTML), 'and opens the manager');
+
+  // The form is NOT in the page any more. payments.js builds it, so the
+  // sales screens and this one cannot drift apart on what a valid account
+  // is — which is exactly what two copies of it had started to do.
+  assert.ok(/function _buildBankQuickAddModal\(\)/.test(PAYMENTSJS),
+    'the shared library builds the form');
+  assert.strictEqual(/id="purchBankModal"/.test(PURCHHTML), false,
+    'purchases.html must not carry a second copy of the form');
+  assert.strictEqual(/id="pbNickname"/.test(PURCHHTML), false,
+    'nor its fields');
 
   // The old hint used to navigate to bank-accounts.html, which threw away a
-  // half-entered purchase. It opens the modal instead, keeping a real href
+  // half-entered purchase. It opens the manager instead, keeping a real href
   // so it still works if the script has not loaded.
   const hint = /id="purchPaymentBankHint"[\s\S]{0,400}?<\/p>/.exec(PURCHHTML);
   assert.ok(hint, 'the hint is still there');
@@ -1174,6 +1183,7 @@ test('BAS30 the gear is offered beside the payment rows, and opens the manager',
   // Mirror cannot disagree with the page.
   const mirror = rd('server', 'public', 'purchases.html');
   assert.ok(mirror.includes('id="purchManageBankLink"'), 'the mirror has it too');
+  assert.strictEqual(/id="purchBankModal"/.test(mirror), false, 'in the mirror too');
 });
 
 test('BAS31 the gear is hidden from an employee, whose Save could only 403', () => {
@@ -1183,12 +1193,14 @@ test('BAS31 the gear is hidden from an employee, whose Save could only 403', () 
   assert.ok(/id="purchManageBankLink"[^>]*class="[^"]*\bd-none\b/.test(PURCHHTML)
          || /class="[^"]*\bd-none\b[^"]*"[^>]*id="purchManageBankLink"/.test(PURCHHTML),
     'it starts hidden, so a page whose script fails shows nothing rather than a dead link');
-  assert.ok(/function initPurchManageBankLink\(\)/.test(PURCHJS));
-  assert.ok(/isAdminUser\(\)/.test(PURCHJS), 'and it asks who this is');
-  assert.ok(/link\.classList\.toggle\('d-none', !isAdmin\)/.test(PURCHJS),
+  // One toggle, in the shared library, called by name from each screen.
+  assert.ok(/function initManageBankLink\(linkId\)/.test(PAYMENTSJS));
+  assert.ok(/link\.classList\.toggle\('d-none', !isAdmin\)/.test(PAYMENTSJS),
     'shown only to an owner');
+  assert.ok(/initManageBankLink\('purchManageBankLink'\)/.test(PURCHJS),
+    'and the purchase screen calls it');
   // Opening it by any other route is refused too, not just hidden.
-  const open = /function openPurchBankManager\(\)[\s\S]*?\n}/.exec(PURCHJS);
+  const open = /function openBankQuickAdd\(onSaved\)[\s\S]*?\n}/.exec(PAYMENTSJS);
   assert.ok(open, 'the opener exists');
   assert.ok(/if \(!isAdmin\)/.test(open[0]) && /return;/.test(open[0]),
     'the opener refuses a non-admin, so hiding the link is not the only guard');
@@ -1197,35 +1209,33 @@ test('BAS31 the gear is hidden from an employee, whose Save could only 403', () 
 test('BAS32 the quick manager adds and edits, and does not delete', () => {
   // Deactivating and deleting change what payment history can name. A modal
   // opened to unblock one payment is the wrong place to invite either.
-  assert.ok(/function savePurchBankAccount\(\)/.test(PURCHJS));
-  assert.ok(/function editPurchBankAccount\(/.test(PURCHJS));
-  assert.strictEqual(/function deletePurchBankAccount/.test(PURCHJS), false,
+  assert.ok(/async function saveBankQuickAdd\(\)/.test(PAYMENTSJS));
+  assert.ok(/function editBankQuickAdd\(/.test(PAYMENTSJS));
+  assert.strictEqual(/function deleteBankQuickAdd/.test(PAYMENTSJS), false,
     'no delete in the modal');
-  assert.strictEqual(/togglePurchBankAccountActive/.test(PURCHJS), false,
+  assert.strictEqual(/toggleBankQuickAddActive/.test(PAYMENTSJS), false,
     'no deactivate in the modal');
-  assert.strictEqual(/\.delete\(\)/.test(PURCHJS), false,
-    'and nothing in this file deletes a row');
+  assert.strictEqual(/\.delete\(\)/.test(PAYMENTSJS), false,
+    'and nothing in the shared library deletes an account');
   assert.ok(/bank-accounts\.html/.test(PURCHHTML),
     'the full page is still reachable for both');
 });
 
 test('BAS33 the same guards as the full page, so one account is not entered twice', () => {
-  const save = /async function savePurchBankAccount\(\)[\s\S]*?\n}/.exec(PURCHJS)[0];
+  const save = /async function saveBankQuickAdd\(\)[\s\S]*?\n}/.exec(PAYMENTSJS)[0];
   assert.ok(/if \(!nickname\)/.test(save), 'nickname required');
   assert.ok(/if \(!bankName\)/.test(save), 'bank name required');
   assert.ok(/if \(!holder\)/.test(save), 'holder required');
   assert.ok(/if \(!number\)/.test(save), 'number required');
-  assert.ok(/PURCH_IFSC_RE\.test\(ifsc\)/.test(save), 'IFSC format checked when given');
+  assert.ok(/BANK_IFSC_RE\.test\(ifsc\)/.test(save), 'IFSC format checked when given');
   assert.ok(/already have an account nicknamed/.test(save),
     'a duplicate nickname is named, not left to the constraint');
   assert.ok(/Account number already saved as/.test(save),
     'and so is a duplicate number');
   // The same normalisation as bank-accounts.js, or the duplicate checks
   // above would not bite on the same account typed with spaces.
-  assert.ok(/replace\(\/\[\\s-\]\+\/g, ''\)/.test(PURCHJS),
-    'spaces and dashes out, as on the full page');
   assert.strictEqual(
-    /function normalisePurchAccountNumber\(v\) \{ return String\(v \|\| ''\)\.replace\(\/\[\\s-\]\+\/g, ''\); \}/.test(PURCHJS),
+    /function normaliseBankAccountNumber\(v\) \{ return String\(v \|\| ''\)\.replace\(\/\[\\s-\]\+\/g, ''\); \}/.test(PAYMENTSJS),
     true, 'byte for byte the rule the full page uses');
 });
 
@@ -1236,10 +1246,57 @@ test('BAS34 a new account fills only the rows that have none', () => {
   assert.ok(fill, 'the helper exists');
   assert.ok(/if \(!sel \|\| sel\.value \|\| method === 'cash'\) return;/.test(fill[0]),
     'a row that already names an account, or is cash, is left alone');
-  // And it only runs on an add, never on an edit.
-  const save = /async function savePurchBankAccount\(\)[\s\S]*?\n}/.exec(PURCHJS)[0];
-  assert.ok(/if \(!wasEdit\) \{[\s\S]*?selectPurchBankWhereEmpty/.test(save),
+  // The shared form hands the new account back through a callback; only an
+  // add passes one, so an edit fills nothing in.
+  const open = /function openPurchBankManager\(\)[\s\S]*?\n}\n/.exec(PURCHJS);
+  assert.ok(open, 'the purchase screen wires the callback');
+  assert.ok(/if \(added\) selectPurchBankWhereEmpty\(added\.id\)/.test(open[0]),
     'only a newly added account is filled in anywhere');
-  assert.ok(/await loadPurchBankAccounts\(\);/.test(save),
+  assert.ok(/await loadPurchBankAccounts\(\)/.test(open[0]),
     'every picker is refilled, so the new account is selectable without a reload');
+  const save = /async function saveBankQuickAdd\(\)[\s\S]*?\n}/.exec(PAYMENTSJS)[0];
+  assert.ok(/const added = wasEdit \? null :/.test(save),
+    'the library passes an account only on an add');
+});
+
+// ══════════════════════════════════════════════════════════════════════
+//  One form, one toggle, one filler
+// ══════════════════════════════════════════════════════════════════════
+//
+// The purchase screen used to carry its own copy of all three. Two copies
+// of a validation rule is two answers to "is this account valid", and the
+// copy nobody is looking at is the one that goes stale. These hold the
+// dedup in place so a fourth payment screen reuses it instead of cloning
+// it again.
+
+test('BAS35 there is exactly one bank quick-add form in the client', () => {
+  const PAGES = ['client/js/pages/payments.js', 'client/js/pages/purchase-entry.js',
+    'client/js/pages/purchase-order-entry.js', 'client/js/pages/invoice-entry.js',
+    'client/js/pages/invoice-list.js', 'client/js/pages/bank-accounts.js'];
+  const builders = PAGES.filter(f => /bqNickname|pbNickname/.test(rd(...f.split('/'))));
+  assert.deepStrictEqual(builders, ['client/js/pages/payments.js'],
+    'only the shared library may build the quick-add form');
+
+  // And no page carries its markup either — payments.js injects it.
+  const html = fs.readdirSync(ROOT).filter(f => f.endsWith('.html'));
+  const carriers = html.filter(f => /id="(bq|pb)Nickname"/.test(rd(f)));
+  assert.deepStrictEqual(carriers, [], 'no page may paste the form into its own markup');
+});
+
+test('BAS36 one admin-link toggle and one select filler, both shared', () => {
+  const SCREENS = ['client/js/pages/purchase-entry.js', 'client/js/pages/invoice-entry.js',
+    'client/js/pages/invoice-list.js'];
+  SCREENS.forEach((f) => {
+    const src = rd(...f.split('/'));
+    assert.strictEqual(/classList\.toggle\('d-none', !isAdmin\)/.test(src), false,
+      f + ' still has its own copy of the admin check');
+    assert.ok(/initManageBankLink\(/.test(src), f + ' must call the shared toggle');
+  });
+  // The filler too: one place builds the <option> list, so a nickname with
+  // a quote in it cannot break one screen and not another.
+  assert.ok(/function fillBankAccountSelect\(sel, accounts, failed, selectedId\)/.test(PAYMENTSJS));
+  assert.strictEqual(/function fillPurchBankSelect/.test(PURCHJS), false,
+    'the purchase copy of the filler is gone');
+  assert.ok(/fillBankAccountSelect\(sel, purchBankAccounts, purchBankAccountsFailed/.test(PURCHJS),
+    'and the purchase rows go through the shared one');
 });

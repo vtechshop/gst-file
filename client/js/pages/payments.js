@@ -492,6 +492,21 @@ let _bankQuickAddRows = [];
 // `onSaved` is called with the newly created account (or null on an edit)
 // once the ledger has it, so the caller can refill its pickers and select
 // what was just added.
+// Creating or editing an account is adminOnly on the server: the settings
+// module owns /bank_accounts, and an employee with Payments is granted GET
+// and nothing else. So the link is drawn only for an owner — offering it to
+// an employee would promise a form whose Save could only 403.
+//
+// One function rather than the same four lines on each payment screen: a
+// permission check copied per page is a permission check that gets missed
+// on the page added next.
+function initManageBankLink(linkId) {
+  const link = document.getElementById(linkId);
+  if (!link) return;
+  const isAdmin = typeof isAdminUser === 'function' ? isAdminUser() : true;
+  link.classList.toggle('d-none', !isAdmin);
+}
+
 function openBankQuickAdd(onSaved) {
   const isAdmin = typeof isAdminUser === 'function' ? isAdminUser() : true;
   if (!isAdmin) {
@@ -570,6 +585,9 @@ function _buildBankQuickAddModal() {
 async function renderBankQuickAddList() {
   const list = document.getElementById('bqList');
   if (!list) return;
+  // Said before the read, not after: loadAllBankAccounts() is a round trip
+  // and an empty box for the length of it reads as "you have no accounts".
+  list.innerHTML = '<p class="text-muted-sm">Loading&hellip;</p>';
   const rows = await loadAllBankAccounts();
   if (rows === null) {
     list.innerHTML = '<p class="text-danger fs-12">Could not load your bank accounts. Check the connection and reopen this window.</p>';

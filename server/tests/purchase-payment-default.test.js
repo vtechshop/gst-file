@@ -411,8 +411,8 @@ test('PP9 what Save records is one submission carrying every row', () => {
 
 test('PP10 the changed assets carry new cache keys', () => {
   for (const [where, html] of [['purchases.html', PAGE], ['the mirror', MIRROR]]) {
-    assert.ok(html.includes('client/js/pages/purchase-entry.js?v=37'), where + ' must serve purchase-entry.js at v=37');
-    assert.ok(html.includes('client/js/pages/payments.js?v=32'), where + ' must serve payments.js at v=32');
+    assert.ok(html.includes('client/js/pages/purchase-entry.js?v=38'), where + ' must serve purchase-entry.js at v=38');
+    assert.ok(html.includes('client/js/pages/payments.js?v=33'), where + ' must serve payments.js at v=33');
   }
 });
 

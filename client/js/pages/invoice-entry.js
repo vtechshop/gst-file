@@ -1837,13 +1837,7 @@ async function loadInvBankAccounts() {
   invBankAccounts = list || [];
   fillBankAccountSelect(document.getElementById('invPaymentBank'),
     invBankAccounts, invBankAccountsFailed);
-  // Creating an account is adminOnly on the server, so an employee is not
-  // offered a form whose Save could only 403.
-  const link = document.getElementById('invManageBankLink');
-  if (link) {
-    const isAdmin = typeof isAdminUser === 'function' ? isAdminUser() : true;
-    link.classList.toggle('d-none', !isAdmin);
-  }
+  initManageBankLink('invManageBankLink');
 }
 
 // Cash never names an account and the server refuses one on it. The cheque
