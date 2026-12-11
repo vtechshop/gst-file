@@ -254,7 +254,7 @@ app.use('/api/bill-scan', billScanRoutes);
 // a LIST of invoices (one upload can hold several) for the user to pick
 // from. Shares the Gemini client, upload plumbing and sanitisers with
 // it; also cannot write to the database.
-app.use('/api/invoice-scan', invoiceScanRoutes);
+app.use('/api/invoice-read', invoiceScanRoutes);
 // GSTIN lookup against the public taxpayer register. Holds the Appyflow
 // secret server-side for the same reason bill-scan holds the Gemini key,
 // and like it cannot write to the database. requireAuth'd internally.

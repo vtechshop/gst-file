@@ -2,7 +2,7 @@
 // Customer Invoice Scanner — Document → Gemini → Invoice Entry
 //
 // Uploads PDFs, images, CSVs or Excel workbooks to our own backend
-// (/api/invoice-scan), which asks Gemini to read them and returns a LIST
+// (/api/invoice-read), which asks Gemini to read them and returns a LIST
 // of structured invoices. The Gemini API key lives only on the server —
 // this file never sees it and never talks to Google directly. No OCR
 // library is loaded here or anywhere else in the frontend.
@@ -60,7 +60,7 @@ function stopInvScanPolling() {
 
 async function invScanApi(path, options = {}) {
   const token = localStorage.getItem('gst_jwt');
-  const res = await fetch(API_BASE_URL + '/invoice-scan' + path, {
+  const res = await fetch(API_BASE_URL + '/invoice-read' + path, {
     ...options,
     headers: { ...(options.headers || {}), ...(token ? { Authorization: 'Bearer ' + token } : {}) }
   });
@@ -237,7 +237,7 @@ async function sendInvoicesForScan(files) {
 
   let res;
   try {
-    res = await fetch(API_BASE_URL + '/invoice-scan', {
+    res = await fetch(API_BASE_URL + '/invoice-read', {
       method: 'POST',
       headers: token ? { Authorization: 'Bearer ' + token } : {},
       body: form

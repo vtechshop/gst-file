@@ -1,9 +1,9 @@
-// POST /api/invoice-scan answered 403 to every employee.
+// POST /api/invoice-read (then /api/invoice-scan) answered 403 to every employee.
 //
 // The cause was not an authorization rule that decided wrongly — it was a
 // rule that had nothing to decide with. Every /api request goes through
 // enforceModuleAccess(), which resolves the path to a module via
-// accessModuleForApiPath() in shared/access-modules.js. '/invoice-scan'
+// accessModuleForApiPath() in shared/access-modules.js. '/invoice-read'
 // and '/bill-scan' were not in any module's `api` list, so the lookup
 // answered null, and null is deliberately refused as Admin-only (see the
 // comment above enforceModuleAccess: "an endpoint no module claims is
@@ -83,15 +83,15 @@ test('IS1 both copies of the registry still agree byte-for-byte', () => {
 });
 
 test('IS2 the two scan prefixes resolve to the module whose page owns them', () => {
-  assert.equal(accessModuleForApiPath('/invoice-scan'), 'invoices');
+  assert.equal(accessModuleForApiPath('/invoice-read'), 'invoices');
   assert.equal(accessModuleForApiPath('/bill-scan'), 'purchases');
   // Sub-paths too — the page polls the job it started.
-  assert.equal(accessModuleForApiPath('/invoice-scan/job/abc123'), 'invoices');
+  assert.equal(accessModuleForApiPath('/invoice-read/job/abc123'), 'invoices');
 });
 
 test('IS3 the owning module is the one that loads the scanner script', () => {
   // The mapping is only right because of this: invoice.html is gated on
-  // `invoices` and is the only page that posts to /api/invoice-scan;
+  // `invoices` and is the only page that posts to /api/invoice-read;
   // purchases.html is gated on `purchases` and is the only page that posts
   // to /api/bill-scan. If a scanner is ever added to a second page, this
   // test fails and the mapping has to be reconsidered rather than assumed.
@@ -108,7 +108,8 @@ test('IS3 the owning module is the one that loads the scanner script', () => {
 });
 
 test('IS4 matching is still on a path boundary, so nothing nearby was widened', () => {
-  for (const p of ['/invoice-scanner', '/bill-scanning', '/invoicescan', '/scan']) {
+  for (const p of ['/invoice-reader', '/bill-scanning', '/invoiceread', '/scan',
+                   '/invoice-scan']) {   // the old path must no longer resolve
     assert.equal(accessModuleForApiPath(p), null, p + ' must not resolve');
   }
 });
@@ -143,7 +144,7 @@ test('IS5 every mounted /api router resolves to a module', () => {
 
 test('IS6 an unclaimed prefix is still refused as Admin-only — the original failure', () => {
   // The defect reproduced on a path that really is claimed by nobody. This
-  // is what POST /api/invoice-scan did before the registry entry existed,
+  // is what POST /api/invoice-read did before the registry entry existed,
   // and it must keep doing it for any path nobody has claimed yet.
   const r = decide('POST', '/api/not-in-the-registry', '/', employee(EVERY_MODULE));
   assert.equal(r.allowed, false);
@@ -155,7 +156,7 @@ test('IS6 an unclaimed prefix is still refused as Admin-only — the original fa
 
 test('IS7 an employee who may create an invoice may now start the scan', () => {
   assert.deepEqual(
-    decide('POST', '/api/invoice-scan', '/', employee(grant('invoices', 'view', 'create'))),
+    decide('POST', '/api/invoice-read', '/', employee(grant('invoices', 'view', 'create'))),
     { allowed: true }
   );
   assert.deepEqual(
@@ -165,14 +166,14 @@ test('IS7 an employee who may create an invoice may now start the scan', () => {
 });
 
 test('IS8 and an Admin was never the one affected', () => {
-  assert.deepEqual(decide('POST', '/api/invoice-scan', '/', admin), { allowed: true });
+  assert.deepEqual(decide('POST', '/api/invoice-read', '/', admin), { allowed: true });
   assert.deepEqual(decide('POST', '/api/bill-scan', '/', admin), { allowed: true });
 });
 
 // ── What the fix must NOT have widened ───────────────
 
 test('IS9 view-only is not enough to start a scan', () => {
-  const r = decide('POST', '/api/invoice-scan', '/', employee(grant('invoices', 'view')));
+  const r = decide('POST', '/api/invoice-read', '/', employee(grant('invoices', 'view')));
   assert.equal(r.allowed, false);
   assert.equal(r.status, 403);
   assert.equal(r.code, 'permission_denied');
@@ -180,7 +181,7 @@ test('IS9 view-only is not enough to start a scan', () => {
 
 test('IS10 no grant at all is still refused', () => {
   for (const permissions of [{}, null, undefined, grant('dashboard', 'view')]) {
-    const r = decide('POST', '/api/invoice-scan', '/', employee(permissions));
+    const r = decide('POST', '/api/invoice-read', '/', employee(permissions));
     assert.equal(r.allowed, false, 'refused for ' + JSON.stringify(permissions));
     assert.equal(r.status, 403);
   }
@@ -189,7 +190,7 @@ test('IS10 no grant at all is still refused', () => {
 test('IS11 one module\'s grant does not reach the other module\'s scanner', () => {
   // A purchases clerk cannot read customer invoices through the invoice
   // scanner, and vice versa.
-  const a = decide('POST', '/api/invoice-scan', '/', employee(grant('purchases', 'view', 'create')));
+  const a = decide('POST', '/api/invoice-read', '/', employee(grant('purchases', 'view', 'create')));
   assert.equal(a.allowed, false);
   assert.equal(a.code, 'permission_denied');
 
@@ -205,10 +206,10 @@ test('IS12 polling the job needs view, deleting it needs delete', () => {
   assert.equal(accessActionForMethod('DELETE'), 'delete');
 
   assert.deepEqual(
-    decide('GET', '/api/invoice-scan', '/job/abc123', employee(grant('invoices', 'view'))),
+    decide('GET', '/api/invoice-read', '/job/abc123', employee(grant('invoices', 'view'))),
     { allowed: true }
   );
-  const d = decide('DELETE', '/api/invoice-scan', '/job/abc123', employee(grant('invoices', 'view', 'create')));
+  const d = decide('DELETE', '/api/invoice-read', '/job/abc123', employee(grant('invoices', 'view', 'create')));
   assert.equal(d.allowed, false);
   assert.equal(d.code, 'permission_denied');
 });
@@ -235,12 +236,12 @@ test('IS14 the refusal reaches the browser as readable JSON, over real multipart
   const app = express();
   app.use('/api', (req, _res, next) => { Object.assign(req, req.app.get('identity')); next(); });
   app.use('/api', enforceModuleAccess);
-  app.use('/api/invoice-scan', express.Router().post('/', (_req, res) => res.status(202).json({ jobId: 'j1' })));
+  app.use('/api/invoice-read', express.Router().post('/', (_req, res) => res.status(202).json({ jobId: 'j1' })));
   app.use(errorHandler);
 
   const srv = await new Promise(r => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
   try {
-    const url = `http://127.0.0.1:${srv.address().port}/api/invoice-scan`;
+    const url = `http://127.0.0.1:${srv.address().port}/api/invoice-read`;
     const postPdf = async () => {
       const form = new FormData();
       form.append('files', new Blob([Buffer.from('%PDF-1.4 test')], { type: 'application/pdf' }), 'bill.pdf');

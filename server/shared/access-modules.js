@@ -35,7 +35,7 @@
     { key: 'dashboard', label: 'Dashboard', pages: ['dashboard.html'], api: [] },
 
     { key: 'invoices', label: 'Invoice Management', pages: ['invoice.html', 'b2c.html'],
-      // '/invoice-scan' is the Gemini document reader behind invoice.html's
+      // '/invoice-read' is the Gemini document reader behind invoice.html's
       // "Scan invoice" button. It is listed here, and '/bill-scan' under
       // `purchases`, because a prefix no module claims resolves to null and
       // enforceModuleAccess() refuses null as Admin-only - so leaving these
@@ -44,7 +44,7 @@
       // fields; it cannot write a row (routes/invoice-scan.js imports no
       // pool), so POST needs `invoices: create` - the same permission the
       // Save that follows it needs - and nothing wider.
-      api: ['/invoices', '/invoice-scan', '/b2b_invoices', '/b2c_invoices', '/invoice_items', '/b2b_hsn', '/b2c_hsn', '/invoice_series_migrations'] },
+      api: ['/invoices', '/invoice-read', '/b2b_invoices', '/b2c_invoices', '/invoice_items', '/b2b_hsn', '/b2c_hsn', '/invoice_series_migrations'] },
     { key: 'invoice_list', label: 'Invoice List', pages: ['invoice-list.html'], api: [] },
 
     { key: 'proforma', label: 'Proforma Management', pages: ['proforma.html', 'proforma-list.html'],
@@ -80,7 +80,7 @@
       // '/bill-scan' is the same reader for purchase bills, loaded only by
       // purchases.html (purchase-order.html and purchase-orders.html carry a
       // stale comment about it but load no scanner). See the note on
-      // '/invoice-scan' under `invoices`.
+      // '/invoice-read' under `invoices`.
       api: ['/purchases', '/bill-scan', '/purchase_items'] },
     { key: 'purchase_returns', label: 'Purchase Returns', pages: ['purchase-returns.html'],
       api: ['/purchase_returns', '/purchase_return_items'] },
