@@ -346,6 +346,28 @@ class ApiClient {
 //               noise to it.
 //   session   — whether this means the session is gone and the user has
 //               to be sent back to sign in.
+// The refusals that mean the token in localStorage is no longer worth
+// anything, so the only useful thing left to do is clear it and send the
+// user to sign in. Every other 401/403 is a refusal of one ACTION and is
+// reported in place.
+//
+//   auth_required     no token, a malformed one, or an account that is gone
+//   token_expired     a genuinely aged-out token (JWT_EXPIRES_IN, 7d)
+//   session_revoked   minted under an older session_epoch - a password
+//                     change or an access change has invalidated it
+//   account_inactive  the employee account itself has been deactivated
+//
+// Deliberately NOT here:
+//   invalid_credentials     a wrong password on the sign-in form
+//   permission_denied       a module the employee was not granted
+//   admin_only              an Admin-only section
+//   password_change_required  they must STAY and set a new password
+//   forbidden               errorHandler.js's default code for a 403
+//                           thrown without one: no evidence about the token
+const SESSION_IS_DEAD = new Set([
+  'auth_required', 'token_expired', 'session_revoked', 'account_inactive'
+]);
+
 function classifyApiError(error) {
   const err = error || {};
   const status = Number(err.status) || 0;
@@ -361,12 +383,48 @@ function classifyApiError(error) {
   }
 
   if (status === 401 || status === 403) {
-    // Only a token that is missing/expired/rejected means "sign in
-    // again". A 401 from the login form itself (invalid_credentials) is
-    // a normal wrong-password answer and must not tear down the page.
-    const lostSession = code === 'auth_required' || code === 'token_expired' || code === 'forbidden' || !code;
+    // Does this mean the CREDENTIAL is unusable, or that the credential is
+    // fine and this one action was refused? The two need opposite
+    // answers: the first has to clear the token and send the user to sign
+    // in, the second must leave them on the page with what they typed.
+    //
+    // Decided from an explicit list of the codes the server actually
+    // sends (middleware/auth.js and middleware/access.js), NOT from the
+    // status alone and NOT from the absence of a code. Both of those
+    // shortcuts were here before and both were wrong in the same
+    // direction - they called a refusal an expiry:
+    //
+    //   'forbidden' is errorHandler.js's DEFAULT code for any 403 thrown
+    //   without one, so every such 403 announced itself as an expired
+    //   session and signed the user out. routes/generic.js:316 documents
+    //   choosing 409 over 403 purely to dodge this.
+    //
+    //   `!code` caught any 401/403 whose body was not our JSON - which
+    //   included a mistyped password on the login form, as the comment
+    //   at routes/auth.js:165 records; that one was worked around by
+    //   inventing 'invalid_credentials' rather than fixing this line.
+    //
+    // The list also fixes the opposite error. 'session_revoked' and
+    // 'account_inactive' DO kill the session - a bumped session_epoch or
+    // a deactivated employee - and neither was on the old list, so both
+    // left the user sitting on a page holding a token the server would
+    // refuse for ever.
+    //
+    // A bare 401 with no code at all is still treated as a lost session:
+    // 401 is by definition "this credential was not accepted", and when
+    // something other than our API answers it (a proxy, an HTML error
+    // page) the safe reading is that the token cannot be relied on. A
+    // bare 403 is NOT - 403 means authenticated and refused, which is a
+    // permission answer, not a sign-in one.
+    const lostSession = SESSION_IS_DEAD.has(code) || (status === 401 && !code);
     return { type: 'warning', status, code, session: lostSession, showCode: false, retryAfter: 0,
-             message: code === 'token_expired' ? 'Your session has expired — please sign in again.' : message };
+             // The server's own sentence, which already says WHICH of
+             // these happened. Only a body we could not read falls back
+             // to a generic line, and only a token the server itself
+             // called expired is described as expired.
+             message: code === 'token_expired'
+               ? 'Your session has expired — please sign in again.'
+               : (lostSession && !err.message ? 'Please sign in to continue.' : message) };
   }
 
   if (status === 429) {
@@ -436,7 +494,13 @@ function handleApiError(error, context) {
     if (apiSessionEndedHandled) return c;
     apiSessionEndedHandled = true;
     clearToken();
-    if (typeof showToast === 'function') showToast('Your session has expired — please sign in again.', 'warning');
+    // The classified sentence, not a hardcoded one. This line used to say
+    // "Your session has expired" for every teardown, including an
+    // account that was deactivated and a token that was never there -
+    // so the message a user screenshots, and the only clue anyone
+    // debugging has, named the wrong cause. The teardown itself is
+    // unchanged: the token is cleared and the page returns to sign-in.
+    if (typeof showToast === 'function') showToast(c.message, c.type);
     // Long enough for the message to be read before the page changes.
     // Skipped when already on the login page, where redirecting to
     // itself would just discard whatever the user was typing.
