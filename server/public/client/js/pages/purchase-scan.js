@@ -1,7 +1,7 @@
 // =============================================
 // Purchase Bill Scanner — Bill → Gemini → Purchase Entry
 //
-// Uploads a supplier bill to our own backend (/api/bill-scan), which
+// Uploads a supplier bill to our own backend (/api/bill-read), which
 // asks Gemini to read it and returns structured JSON.
 //
 // One file is one bill is one Purchase Entry. Several files can be picked
@@ -176,7 +176,7 @@ async function sendBillForScan(file) {
 
   let res;
   try {
-    res = await fetch(API_BASE_URL + '/bill-scan', {
+    res = await fetch(API_BASE_URL + '/bill-read', {
       method: 'POST',
       headers: token ? { Authorization: 'Bearer ' + token } : {},
       body: form

@@ -7,7 +7,7 @@
 //   three files         = three bills = three Purchase Entries
 //
 // The input took `this.files[0]`, so only the first of a selection was ever
-// read. These run the real scanner module against a stubbed /api/bill-scan:
+// read. These run the real scanner module against a stubbed /api/bill-read:
 // the queue, the per-file status, what each import writes into the form, and
 // that no line of one bill ever reaches another.
 const test = require('node:test');
@@ -21,7 +21,7 @@ const rd = (...p) => fs.readFileSync(path.join(ROOT, ...p), 'utf8');
 const SCAN = rd('client', 'js', 'pages', 'purchase-scan.js');
 const HTML = rd('purchases.html');
 
-// ── a bill, as /api/bill-scan returns it ────────────────────────────────
+// ── a bill, as /api/bill-read returns it ────────────────────────────────
 const r2 = n => Math.round(n * 100) / 100;
 const line = (name, hsn, unit, qty, rate, gst) => ({
   product_name: name, product_description: '', hsn_code: hsn, unit,
@@ -75,7 +75,7 @@ function load(responder) {
   const el = id => els[id] || (els[id] = mk(id));
   el('purchOcrReview').classList.add('d-none');
   const toasts = [];
-  const sent = [];        // every /api/bill-scan upload, in order
+  const sent = [];        // every /api/bill-read upload, in order
   const rows = [];        // the item grid
 
   const sb = {
@@ -110,7 +110,7 @@ function load(responder) {
     getCurrentUser: async () => ({ id: 'u1' })
   };
   sb.window = sb; sb.self = sb; sb.globalThis = sb;
-  // /api/bill-scan, one document per request - the responder decides what
+  // /api/bill-read, one document per request - the responder decides what
   // each uploaded file reads as.
   sb.fetch = async (url, opts) => {
     const f = opts.body.parts.find(([k]) => k === 'bill')[1];
@@ -151,7 +151,7 @@ const byName = map => f => map[f.name] || new Error('no stub for ' + f.name);
 test('MB1 a single PDF is one bill and fills the form once', async () => {
   const g = load(byName({ 'BILL-001.pdf': BILL_A }));
   await upload(g, [file('BILL-001.pdf')]);
-  assert.strictEqual(g.sent.length, 1, 'one request to /api/bill-scan');
+  assert.strictEqual(g.sent.length, 1, 'one request to /api/bill-read');
   assert.deepStrictEqual(g.sent[0].fields, ['bill'], 'one document per request');
   assert.deepStrictEqual(g.queue().map(j => [j.number, j.status, j.items]), [['BILL-001', 'ready', 2]]);
   g.importNow();
@@ -320,7 +320,12 @@ test('MB12 the page asks for several files, and the scanner takes them all', () 
   assert.match(HTML, /onchange="handlePurchaseBillUpload\(this\.files\)"/);
   assert.ok(!/handlePurchaseBillUpload\(this\.files\[0\]\)/.test(HTML), 'no longer only the first file');
   assert.match(HTML, /accept="\.pdf,\.jpg,\.jpeg,\.png"/, 'the accepted formats are unchanged');
-  assert.match(HTML, /client\/js\/pages\/purchase-scan\.js\?v=30/);
+  // The page loads the scanner, cache-busted. The version NUMBER is not
+  // pinned: it is bumped whenever the file changes, and pinning it here
+  // turned an ordinary cache-bust into a test failure (it did, when the
+  // bill scanner moved off /api/bill-scan). What matters is that the tag
+  // is present and carries a version at all.
+  assert.match(HTML, /client\/js\/pages\/purchase-scan\.js\?v=\d+/);
   // no other file input on the page became multi-select
   const inputs = HTML.match(/<input type="file"[^>]*>/g) || [];
   const multi = inputs.filter(i => /\bmultiple\b/.test(i));

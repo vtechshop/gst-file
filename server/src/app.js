@@ -249,7 +249,7 @@ app.use('/api/product-sync', productSyncRoutes);
 // structured JSON for the Purchase Entry form to propose. Holds the
 // Gemini key server-side; cannot write to the database. requireAuth'd
 // internally, so mounted the same bare way as uploadRoutes above.
-app.use('/api/bill-scan', billScanRoutes);
+app.use('/api/bill-read', billScanRoutes);
 // Customer Invoice Scanner — same shape as bill-scan above, but returns
 // a LIST of invoices (one upload can hold several) for the user to pick
 // from. Shares the Gemini client, upload plumbing and sanitisers with

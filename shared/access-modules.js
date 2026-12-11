@@ -36,7 +36,7 @@
 
     { key: 'invoices', label: 'Invoice Management', pages: ['invoice.html', 'b2c.html'],
       // '/invoice-read' is the Gemini document reader behind invoice.html's
-      // "Scan invoice" button. It is listed here, and '/bill-scan' under
+      // "Scan invoice" button. It is listed here, and '/bill-read' under
       // `purchases`, because a prefix no module claims resolves to null and
       // enforceModuleAccess() refuses null as Admin-only - so leaving these
       // two out did not leave them open, it answered every employee with
@@ -77,11 +77,11 @@
     { key: 'purchase_orders', label: 'Purchase Orders', pages: ['purchase-orders.html', 'purchase-order.html'],
       api: ['/purchase-orders', '/purchase_orders', '/purchase_order_items'] },
     { key: 'purchases', label: 'Purchases', pages: ['purchases.html', 'purchase-list.html'],
-      // '/bill-scan' is the same reader for purchase bills, loaded only by
+      // '/bill-read' is the same reader for purchase bills, loaded only by
       // purchases.html (purchase-order.html and purchase-orders.html carry a
       // stale comment about it but load no scanner). See the note on
       // '/invoice-read' under `invoices`.
-      api: ['/purchases', '/bill-scan', '/purchase_items'] },
+      api: ['/purchases', '/bill-read', '/purchase_items'] },
     { key: 'purchase_returns', label: 'Purchase Returns', pages: ['purchase-returns.html'],
       api: ['/purchase_returns', '/purchase_return_items'] },
     { key: 'purchase_notes', label: 'Purchase Credit / Debit Notes', pages: ['purchase-notes.html'],

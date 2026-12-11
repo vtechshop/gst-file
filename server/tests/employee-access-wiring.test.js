@@ -111,13 +111,14 @@ test('W6 longest-prefix API matching, so neighbouring prefixes do not swallow ea
     // whose page loads the scanner - see tests/invoice-scan-403.test.js.
     ['/invoice-read', 'invoices'],
     ['/invoice-read/job/abc', 'invoices'],
-    ['/bill-scan', 'purchases']
+    ['/bill-read', 'purchases']
   ];
   for (const [p, expected] of pairs) {
     assert.equal(accessModuleForApiPath(p), expected, p + ' -> ' + expected);
   }
   // Unclaimed means admin-only, never open. See middleware/access.js.
-  for (const p of ['/documents/proforma_invoice', '/invoice-reader', '/invoice-scan', '/nonsense']) {
+  for (const p of ['/documents/proforma_invoice', '/invoice-reader',
+                   '/invoice-scan', '/bill-scan', '/nonsense']) {
     assert.equal(accessModuleForApiPath(p), null, p + ' is claimed by no module');
   }
 });

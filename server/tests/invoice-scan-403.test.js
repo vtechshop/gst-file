@@ -4,7 +4,7 @@
 // rule that had nothing to decide with. Every /api request goes through
 // enforceModuleAccess(), which resolves the path to a module via
 // accessModuleForApiPath() in shared/access-modules.js. '/invoice-read'
-// and '/bill-scan' were not in any module's `api` list, so the lookup
+// and '/bill-read' were not in any module's `api` list, so the lookup
 // answered null, and null is deliberately refused as Admin-only (see the
 // comment above enforceModuleAccess: "an endpoint no module claims is
 // treated as ADMIN-ONLY, not as open"). That default is right — it fails
@@ -84,7 +84,7 @@ test('IS1 both copies of the registry still agree byte-for-byte', () => {
 
 test('IS2 the two scan prefixes resolve to the module whose page owns them', () => {
   assert.equal(accessModuleForApiPath('/invoice-read'), 'invoices');
-  assert.equal(accessModuleForApiPath('/bill-scan'), 'purchases');
+  assert.equal(accessModuleForApiPath('/bill-read'), 'purchases');
   // Sub-paths too — the page polls the job it started.
   assert.equal(accessModuleForApiPath('/invoice-read/job/abc123'), 'invoices');
 });
@@ -93,7 +93,7 @@ test('IS3 the owning module is the one that loads the scanner script', () => {
   // The mapping is only right because of this: invoice.html is gated on
   // `invoices` and is the only page that posts to /api/invoice-read;
   // purchases.html is gated on `purchases` and is the only page that posts
-  // to /api/bill-scan. If a scanner is ever added to a second page, this
+  // to /api/bill-read. If a scanner is ever added to a second page, this
   // test fails and the mapping has to be reconsidered rather than assumed.
   const pageFor = (mod) => ACCESS_MODULES.find(m => m.key === mod).pages;
   const loadsScript = (script) => fs.readdirSync(ROOT)
@@ -108,8 +108,10 @@ test('IS3 the owning module is the one that loads the scanner script', () => {
 });
 
 test('IS4 matching is still on a path boundary, so nothing nearby was widened', () => {
-  for (const p of ['/invoice-reader', '/bill-scanning', '/invoiceread', '/scan',
-                   '/invoice-scan']) {   // the old path must no longer resolve
+  for (const p of ['/invoice-reader', '/bill-reader', '/invoiceread', '/scan',
+                   // Both old '-scan' paths must stay unclaimed: the host's
+                   // WAF refused them, which is why the routes moved.
+                   '/invoice-scan', '/bill-scan']) {
     assert.equal(accessModuleForApiPath(p), null, p + ' must not resolve');
   }
 });
@@ -160,14 +162,14 @@ test('IS7 an employee who may create an invoice may now start the scan', () => {
     { allowed: true }
   );
   assert.deepEqual(
-    decide('POST', '/api/bill-scan', '/', employee(grant('purchases', 'view', 'create'))),
+    decide('POST', '/api/bill-read', '/', employee(grant('purchases', 'view', 'create'))),
     { allowed: true }
   );
 });
 
 test('IS8 and an Admin was never the one affected', () => {
   assert.deepEqual(decide('POST', '/api/invoice-read', '/', admin), { allowed: true });
-  assert.deepEqual(decide('POST', '/api/bill-scan', '/', admin), { allowed: true });
+  assert.deepEqual(decide('POST', '/api/bill-read', '/', admin), { allowed: true });
 });
 
 // ── What the fix must NOT have widened ───────────────
@@ -194,7 +196,7 @@ test('IS11 one module\'s grant does not reach the other module\'s scanner', () =
   assert.equal(a.allowed, false);
   assert.equal(a.code, 'permission_denied');
 
-  const b = decide('POST', '/api/bill-scan', '/', employee(grant('invoices', 'view', 'create')));
+  const b = decide('POST', '/api/bill-read', '/', employee(grant('invoices', 'view', 'create')));
   assert.equal(b.allowed, false);
   assert.equal(b.code, 'permission_denied');
 });
