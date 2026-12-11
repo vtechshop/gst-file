@@ -462,7 +462,14 @@ test('E16 settings, backup and branding are Admin-only whatever is granted', asy
 
 test('E17 an endpoint no module claims is Admin-only, not open', () => {
   assert.equal(accessModuleForApiPath('/documents/proforma_invoice/next-number'), null);
-  assert.equal(accessModuleForApiPath('/bill-scan'), null);
+  assert.equal(accessModuleForApiPath('/invoice-scanner'), null);
+  // '/bill-scan' and '/invoice-scan' were listed here as unclaimed, which
+  // froze a real defect: unclaimed is refused as Admin-only, so the bill and
+  // invoice scanners answered 403 admin_only to every employee. They are now
+  // claimed by the module whose page loads them - see
+  // tests/invoice-scan-403.test.js.
+  assert.equal(accessModuleForApiPath('/bill-scan'), 'purchases');
+  assert.equal(accessModuleForApiPath('/invoice-scan'), 'invoices');
   // Longest-prefix matching, so neighbouring prefixes do not swallow each other.
   assert.equal(accessModuleForApiPath('/purchases'), 'purchases');
   assert.equal(accessModuleForApiPath('/purchase_notes'), 'purchase_notes');

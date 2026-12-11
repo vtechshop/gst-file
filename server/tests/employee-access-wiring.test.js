@@ -103,13 +103,21 @@ test('W6 longest-prefix API matching, so neighbouring prefixes do not swallow ea
     ['/receipt_vouchers', 'vouchers'],
     ['/employees', 'employees'],
     ['/employees/modules', 'employees'],
-    ['/stock/locations', 'stock']
+    ['/stock/locations', 'stock'],
+    // The two Gemini document readers. This test used to list them as
+    // examples of UNCLAIMED paths, which froze a real defect as expected
+    // behaviour: unclaimed is refused as Admin-only, so every employee got
+    // 403 admin_only on POST /api/invoice-scan. They belong to the module
+    // whose page loads the scanner - see tests/invoice-scan-403.test.js.
+    ['/invoice-scan', 'invoices'],
+    ['/invoice-scan/job/abc', 'invoices'],
+    ['/bill-scan', 'purchases']
   ];
   for (const [p, expected] of pairs) {
     assert.equal(accessModuleForApiPath(p), expected, p + ' -> ' + expected);
   }
   // Unclaimed means admin-only, never open. See middleware/access.js.
-  for (const p of ['/documents/proforma_invoice', '/bill-scan', '/invoice-scan', '/nonsense']) {
+  for (const p of ['/documents/proforma_invoice', '/invoice-scanner', '/nonsense']) {
     assert.equal(accessModuleForApiPath(p), null, p + ' is claimed by no module');
   }
 });
