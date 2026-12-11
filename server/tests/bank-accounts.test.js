@@ -341,7 +341,7 @@ test('BAS15 every page serves the changed assets at their new keys', () => {
   // An asset is cached by its ?v= and only that, so a changed shared file
   // that keeps its key is served stale to everyone who has visited before.
   const expected = {
-    'shared/access-modules.js': 4,
+    'shared/access-modules.js': 5,
     'client/js/core/access.js': 4,
     'client/js/pages/payments.js': 33,
     'client/js/pages/purchase-entry.js': 38,
@@ -362,10 +362,11 @@ test('BAS15 every page serves the changed assets at their new keys', () => {
       assert.ok(mirror.includes(asset + '?v=' + want), 'server/public/' + file + ' must match');
     }
   }
-  // 42 since cheque-calendar.html joined the gated pages, and the module
-  // map had to be re-served for it to belong to the Reports module at all.
-  assert.strictEqual(seen['shared/access-modules.js'], 42, 'every gated page must get the new module map');
-  assert.strictEqual(seen['client/js/core/access.js'], 42);
+  // 44 since the Asset Register added assets.html and asset.html, and the
+  // module map had to be re-served for the new module to exist on any page
+  // at all. access.js itself did not change, so it keeps its own key.
+  assert.strictEqual(seen['shared/access-modules.js'], 44, 'every gated page must get the new module map');
+  assert.strictEqual(seen['client/js/core/access.js'], 44);
   // 12 since purchase-order.html started recording advances through the
   // same shared library, and the Cheque Calendar moves cheque statuses
   // through it too.

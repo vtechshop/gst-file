@@ -54,20 +54,38 @@ function paging(query) {
   return { limit, offset };
 }
 
+// Whose business data an ASSET belongs to. routes/assets.js stores every
+// asset under req.accountOwnerId - the company - so the two queries below
+// that count assets have to look there, or the guard would count zero for
+// an employee and offer a delete the database then refuses.
+//
+// Deliberately narrow: the rest of this file still reads req.userId, which
+// is a known open gap tracked separately. Changing it here, for queries
+// this phase did not add, would be an unreviewed change to stock
+// behaviour.
+const assetOwnerIdOf = (req) => req.accountOwnerId || req.userId;
+
 // ── Locations ─────────────────────────────────────────────────────────
 router.get('/locations', asyncRoute(async (req, res) => {
   const { rows } = await pool.query(
     `SELECT l.id, l.name, l.code, l.is_default, l.active, l.created_at,
             COALESCE(b.products, 0)::int AS products_held,
-            COALESCE(b.quantity, 0)      AS quantity_held
+            COALESCE(b.quantity, 0)      AS quantity_held,
+            COALESCE(a.n, 0)::int        AS assets_held
        FROM stock_locations l
        LEFT JOIN (
          SELECT location_id, COUNT(*) FILTER (WHERE quantity <> 0) AS products,
                 SUM(quantity) AS quantity
            FROM stock_balances WHERE user_id = $1 GROUP BY location_id
        ) b ON b.location_id = l.id
+       LEFT JOIN (
+         SELECT location_id, COUNT(*) AS n
+           FROM assets WHERE user_id = $2 AND location_id IS NOT NULL
+          GROUP BY location_id
+       ) a ON a.location_id = l.id
       WHERE l.user_id = $1
-      ORDER BY l.is_default DESC, l.active DESC, l.name ASC`, [req.userId]);
+      ORDER BY l.is_default DESC, l.active DESC, l.name ASC`,
+    [req.userId, assetOwnerIdOf(req)]);
   res.json({ rows });
 }));
 
@@ -187,6 +205,18 @@ router.delete('/locations/:id', asyncRoute(async (req, res) => {
     [req.userId, req.params.id]);
   if (used[0].n > 0) {
     throw bad('This location appears in the stock ledger and cannot be deleted. Deactivate it instead.');
+  }
+  // Assets placed here (approved decision D6). assets.location_id is ON
+  // DELETE RESTRICT, so the database refuses this anyway - but it refuses
+  // with a constraint error after the click. This is the same refusal, in
+  // words, before it, which is the standard this endpoint already holds
+  // itself to for stock and the ledger.
+  const { rows: assetsHere } = await pool.query(
+    'SELECT COUNT(*)::int n FROM assets WHERE user_id = $1 AND location_id = $2',
+    [assetOwnerIdOf(req), req.params.id]);
+  if (assetsHere[0].n > 0) {
+    throw bad(`This location holds ${assetsHere[0].n} asset${assetsHere[0].n === 1 ? '' : 's'} `
+      + 'in the Asset Register. Move them elsewhere, or deactivate the location instead.');
   }
   await pool.query('DELETE FROM stock_locations WHERE id = $1 AND user_id = $2', [req.params.id, req.userId]);
   res.json({ ok: true });

@@ -1,8 +1,14 @@
 // Stock Locations — the places stock can be.
 //
 // Deletion is offered only where the server will actually allow it (nothing
-// held, nothing in the ledger). Everywhere else the honest action is
-// deactivation, and the button says so rather than failing after the click.
+// held, nothing in the ledger, no asset placed here). Everywhere else the
+// honest action is deactivation, and the button says so rather than failing
+// after the click.
+//
+// assets_held comes from GET /stock/locations and exists for exactly that
+// reason: assets.location_id is ON DELETE RESTRICT (approved decision D6),
+// so a location holding an asset cannot be deleted, and a Delete button
+// that only counted stock would promise something the database refuses.
 let locEditing = null;
 
 async function initStockLocations() {
@@ -15,18 +21,19 @@ async function loadLocations() {
   try {
     const res = await apiFetch('/stock/locations');
     if (!res.rows.length) {
-      body.innerHTML = `<tr><td colspan="6" class="text-center text-muted">
+      body.innerHTML = `<tr><td colspan="7" class="text-center text-muted">
         No locations yet. The first one you add becomes the default, and existing
         stock keeps working exactly as it does now until you place it.</td></tr>`;
       return;
     }
     body.innerHTML = res.rows.map(r => {
-      const canDelete = +r.quantity_held === 0 && !r.is_default;
+      const canDelete = +r.quantity_held === 0 && +(r.assets_held || 0) === 0 && !r.is_default;
       return `<tr>
         <td><b>${escLoc(r.name)}</b>${r.is_default ? ' <span class="badge badge-success">Default</span>' : ''}</td>
         <td>${escLoc(r.code) || '—'}</td>
         <td class="text-right">${r.products_held}</td>
         <td class="text-right">${fmtLoc(r.quantity_held)}</td>
+        <td class="text-right">${+(r.assets_held || 0) || '—'}</td>
         <td><span class="badge ${r.active ? 'badge-success' : 'badge-secondary'}">${r.active ? 'Active' : 'Inactive'}</span></td>
         <td class="text-right">
           <button type="button" class="btn btn-secondary btn-sm" title="Edit"
@@ -43,7 +50,7 @@ async function loadLocations() {
     }).join('');
     window._locations = res.rows;
   } catch (err) {
-    body.innerHTML = '<tr><td colspan="6" class="text-center text-muted">Could not load locations.</td></tr>';
+    body.innerHTML = '<tr><td colspan="7" class="text-center text-muted">Could not load locations.</td></tr>';
     handleApiError(err, 'loading stock locations');
   }
 }

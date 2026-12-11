@@ -41,6 +41,7 @@ const invoiceScanRoutes = require('./routes/invoice-scan');
 const gstVerifyRoutes = require('./routes/gst-verify');
 const verifyRoutes = require('./routes/verify');
 const warrantyRoutes = require('./routes/warranties');
+const assetRoutes = require('./routes/assets');
 const stockRoutes = require('./routes/stock');
 const reportsRoutes = require('./routes/reports');
 const purchaseOrderRoutes = require('./routes/purchase-orders');
@@ -270,6 +271,12 @@ app.use('/api/verify', verifyRoutes);
 // generic layer below. See routes/warranties.js for why a hand-made record
 // stores no invoice_item_id.
 app.use('/api/warranties', warrantyRoutes);
+// Asset Register writes. Mounted BEFORE the generic routes, which serve
+// the register read-only: creating an asset has to draw an AST-#####
+// number and land an audit entry in one transaction, and the category,
+// vendor and location an asset names have to be proved to belong to this
+// tenant. See routes/assets.js.
+app.use('/api/assets', assetRoutes);
 mountGenericRoutes(app);
 
 // ── Frontend, only where it is deployed beside the API ───

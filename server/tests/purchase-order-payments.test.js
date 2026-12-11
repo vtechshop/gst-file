@@ -77,15 +77,23 @@ test('POP4 the migration adds no foreign key, so the users(id) gates still hold'
   assert.match(MIG, /expected 50, found/);
 });
 
-test('POP5 it is listed last in the manifest, after the migrations it follows', () => {
+test('POP5 it is listed in the manifest, after the migrations it follows', () => {
+  // What matters is the ORDER, not the last position: pinning it to the
+  // end of the list would break on the next migration anyone adds, which
+  // says nothing about this one. (It did: the Asset Register now follows.)
   const o = MANIFEST.order;
-  assert.strictEqual(o[o.length - 1], 'migration_purchase_order_payments.sql');
-  assert.ok(o.indexOf('migration_cheque_tracking.sql') < o.indexOf('migration_purchase_order_payments.sql'),
+  const me = o.indexOf('migration_purchase_order_payments.sql');
+  assert.ok(me !== -1, 'listed at all');
+  assert.ok(o.indexOf('migration_cheque_tracking.sql') < me,
     'an advance can be a cheque, so cheque tracking comes first');
+  assert.ok(o.indexOf('migration_bank_accounts.sql') < me,
+    'an advance can name a bank account, so the accounts table comes first');
   assert.strictEqual(o.filter(x => x === 'migration_purchase_order_payments.sql').length, 1,
     'listed exactly once');
-  assert.ok(fs.existsSync(path.join(ROOT, 'server', 'db', 'migrations', o[o.length - 1])),
-    'and the file it names exists');
+  for (const file of o) {
+    assert.ok(fs.existsSync(path.join(ROOT, 'server', 'db', 'migrations', file)),
+      'the manifest names a file that does not exist: ' + file);
+  }
 });
 
 test('POP6 the rollback refuses to destroy an advance to make itself succeed', () => {

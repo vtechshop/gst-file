@@ -2501,3 +2501,153 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_warranties_number
 DROP TRIGGER IF EXISTS warranties_upd ON warranties;
 CREATE TRIGGER warranties_upd BEFORE UPDATE ON warranties
   FOR EACH ROW EXECUTE FUNCTION update_updated_at();
+
+-- ══ Asset Register (Phase 1) ══════════════════════════════════════
+-- Mirrors db/migrations/migration_asset_register.sql. See there for why
+-- this is its own register and not an extension of `warranties`, and for
+-- why several columns are declared ahead of the phase that writes them
+-- (approved decision D5).
+--
+-- Declared LAST in this file because every table it references -- users,
+-- vendors, purchases, purchase_items, products, stock_locations,
+-- stock_serials -- is declared above it, and asset_categories is declared
+-- before assets for the same reason.
+--
+-- Nothing in this module writes to purchases, invoices, payments or
+-- expenses. Depreciation (Phase 3) is computed and stored, never posted.
+
+-- ── Asset categories ─────────────────────────────────────────────────
+-- it_block_name and depreciation_rate carry the Income Tax Act block and
+-- its rate (decision D2). Phase 1 stores them and computes nothing.
+CREATE TABLE IF NOT EXISTS asset_categories (
+  id UUID DEFAULT uuid_generate_v4() PRIMARY KEY,
+  user_id UUID REFERENCES users(id) ON DELETE RESTRICT NOT NULL,
+  created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+
+  name TEXT NOT NULL,
+
+  it_block_name TEXT,
+  depreciation_rate DECIMAL(5,2),
+
+  description TEXT,
+  -- Deactivation rather than deletion, as stock_locations does: a
+  -- category an asset already points at must stay readable.
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW(),
+
+  CONSTRAINT asset_categories_rate_range
+    CHECK (depreciation_rate IS NULL
+           OR (depreciation_rate >= 0 AND depreciation_rate <= 100))
+);
+
+CREATE INDEX IF NOT EXISTS idx_asset_categories_user
+  ON asset_categories (user_id, active, name);
+-- One category per name per company, without case or surrounding space.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_asset_categories_name
+  ON asset_categories (user_id, lower(btrim(name)));
+
+DROP TRIGGER IF EXISTS asset_categories_upd ON asset_categories;
+CREATE TRIGGER asset_categories_upd BEFORE UPDATE ON asset_categories
+  FOR EACH ROW EXECUTE FUNCTION update_updated_at();
+
+-- ── The register ─────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS assets (
+  id UUID DEFAULT uuid_generate_v4() PRIMARY KEY,
+  user_id UUID REFERENCES users(id) ON DELETE RESTRICT NOT NULL,
+  created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+
+  -- Its own numbering book (AST-#####), from the fixed registry in
+  -- routes/documents.js. Never a tax invoice counter.
+  asset_number TEXT NOT NULL,
+  document_series TEXT NOT NULL DEFAULT 'asset',
+
+  name TEXT NOT NULL,
+
+  -- Copied as well as linked, as expenses carries category_name: a
+  -- category renamed later must not change what an asset says it was
+  -- filed under at the time.
+  category_id UUID REFERENCES asset_categories(id) ON DELETE SET NULL,
+  category_name TEXT,
+
+  -- The company's own sticker. Optional, unique when present.
+  asset_tag TEXT,
+  -- The manufacturer's serial, typed. Deliberately NOT unique: two
+  -- vendors legitimately reuse the same serial pattern.
+  serial_number TEXT,
+
+  purchase_date DATE,
+  purchase_cost DECIMAL(15,2) NOT NULL DEFAULT 0,
+  vendor_id UUID REFERENCES vendors(id) ON DELETE SET NULL,
+  vendor_name TEXT,
+  -- The vendor's own bill number, for an asset with no purchases row
+  -- behind it.
+  invoice_reference TEXT,
+
+  -- When it was put to use, which is not always when it was bought.
+  -- Phase 3 reads this and nothing else for the Income Tax half-year
+  -- rule (decision D2).
+  in_service_date DATE,
+
+  -- stock_locations, not a parallel asset-location master. RESTRICT, and
+  -- the Stock Locations delete guard counts assets so the refusal happens
+  -- before the click (decision D6).
+  location_id UUID REFERENCES stock_locations(id) ON DELETE RESTRICT,
+
+  -- The full set, so no later phase alters this constraint. Phase 1's API
+  -- accepts only 'active' and 'idle'; the other three belong to Phases 4,
+  -- 6 and 7, each alongside the record that justifies it.
+  status TEXT NOT NULL DEFAULT 'active',
+
+  notes TEXT,
+
+  -- ── Declared ahead of use (decision D5) ──
+  -- Phase 2 writes these four when a stock item is capitalised.
+  purchase_id UUID REFERENCES purchases(id) ON DELETE SET NULL,
+  purchase_item_id UUID REFERENCES purchase_items(id) ON DELETE SET NULL,
+  product_id UUID REFERENCES products(id) ON DELETE SET NULL,
+  serial_id UUID REFERENCES stock_serials(id) ON DELETE SET NULL,
+  -- Phase 6. No foreign key until the Staff master exists; safe because
+  -- nothing writes the column, so every value is NULL when it arrives.
+  assigned_employee_id UUID,
+
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW(),
+
+  CONSTRAINT assets_status_values
+    CHECK (status IN ('active','idle','under_repair','transferred','disposed')),
+  CONSTRAINT assets_purchase_cost_nonneg
+    CHECK (purchase_cost >= 0),
+  -- An asset cannot be put to use before it was bought: Phase 3 counts
+  -- days from in_service_date and a date before the purchase would make
+  -- that count meaningless.
+  CONSTRAINT assets_in_service_after_purchase
+    CHECK (in_service_date IS NULL
+           OR purchase_date IS NULL
+           OR in_service_date >= purchase_date)
+);
+
+CREATE INDEX IF NOT EXISTS idx_assets_user ON assets (user_id);
+CREATE INDEX IF NOT EXISTS idx_assets_user_status ON assets (user_id, status);
+CREATE INDEX IF NOT EXISTS idx_assets_user_category ON assets (user_id, category_id);
+-- Partial: an asset with no location is of no use to a location-wise
+-- question, and the Stock Locations delete guard reads this.
+CREATE INDEX IF NOT EXISTS idx_assets_location
+  ON assets (location_id) WHERE location_id IS NOT NULL;
+-- Partial too, and empty until Phase 2.
+CREATE INDEX IF NOT EXISTS idx_assets_purchase
+  ON assets (purchase_id) WHERE purchase_id IS NOT NULL;
+
+-- The number is unique within its own book, per company.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_assets_number
+  ON assets (user_id, document_series, asset_number);
+-- One tag per company, without case or surrounding space. Partial,
+-- because a tag is optional and many assets carry none.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_assets_tag
+  ON assets (user_id, upper(btrim(asset_tag)))
+  WHERE asset_tag IS NOT NULL;
+
+DROP TRIGGER IF EXISTS assets_upd ON assets;
+CREATE TRIGGER assets_upd BEFORE UPDATE ON assets
+  FOR EACH ROW EXECUTE FUNCTION update_updated_at();

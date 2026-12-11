@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Asset Register - GST Management System</title>
+  <link rel="stylesheet" href="client/css/style.css?v=35">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
+  <script src="shared/india-districts.js?v=29"></script>
+  <script src="client/js/api/apiClient.js?v=30"></script>
+  <script src="client/js/api/backup.js?v=29"></script>
+  <script src="client/js/core/config.js?v=33"></script>
+  <script src="client/js/api/product-sync.js?v=39"></script>
+  <script src="client/js/core/auth.js?v=30"></script>
+  <script src="shared/access-modules.js?v=5"></script>
+  <script src="client/js/core/access.js?v=4"></script>
+  <script src="client/js/utilities/utils.js?v=36"></script>
+  <script src="client/js/core/search.js?v=29"></script>
+  <script src="client/js/pages/profile.js?v=43"></script>
+  <script src="client/js/pages/assets.js?v=2"></script>
+
+  <style>
+    /* Page-scoped: the register's summary tiles and the one-line layout of
+       its toolbar. Nothing else in the application draws either, so this
+       does not belong in the stylesheet every other page downloads. Every
+       colour comes from a variable, so the dark theme needs no second
+       copy. */
+    .as-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 20px; }
+    .as-tile { background: var(--card-bg); border: 1px solid var(--border); border-left: 4px solid var(--border);
+               border-radius: var(--radius-sm); padding: 12px 14px; box-shadow: var(--shadow); }
+    .as-tile-total  { border-left-color: var(--primary); }
+    .as-tile-active { border-left-color: var(--success); }
+    .as-tile-idle   { border-left-color: var(--warning); }
+    .as-tile-cost   { border-left-color: var(--primary); }
+    .as-tile-head { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .4px;
+                    color: var(--text-muted); margin-bottom: 6px; }
+    .as-tile-value { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .as-tile-sub { font-size: 12px; color: var(--text-muted); }
+    .as-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+    .as-toolbar .form-group { margin-bottom: 0; }
+    .as-toolbar .as-grow { flex: 1 1 220px; min-width: 180px; }
+    .as-num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .as-sub { display: block; font-size: 12px; color: var(--text-muted); }
+    /* The form is two columns on a desktop and one on a phone, which is
+       what the rest of the application's modals already do. */
+    .as-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0 16px; }
+    .as-form-grid .as-span { grid-column: 1 / -1; }
+  </style>
+</head>
+<body>
+<div class="app-layout">
+
+  <aside class="sidebar">
+    <a class="sidebar-brand" href="dashboard.html">
+      <div class="brand-icon"><i class="fas fa-file-invoice-dollar"></i></div>
+      <span>GST Invoice<br>Management</span>
+    </a>
+    <nav class="sidebar-menu">
+      <div class="menu-section">Main</div>
+      <a href="dashboard.html" class="menu-item"><i class="fas fa-tachometer-alt"></i> Dashboard</a>
+      <div class="menu-section">Invoices / Sales</div>
+      <a href="invoice.html" class="menu-item"><i class="fas fa-plus-circle"></i> New Invoice</a>
+      <a href="invoice-list.html" class="menu-item"><i class="fas fa-list-alt"></i> Invoice List</a>
+      <a href="proforma.html" class="menu-item"><i class="fas fa-file-contract"></i> New Proforma</a>
+      <a href="proforma-list.html" class="menu-item"><i class="fas fa-folder-open"></i> Proforma Invoices</a>
+      <a href="cdnotes.html" class="menu-item"><i class="fas fa-file-minus"></i> Credit / Debit Notes</a>
+      <a href="sales-returns.html" class="menu-item"><i class="fas fa-rotate-left"></i> Sales Returns</a>
+      <a href="bill-of-supply.html" class="menu-item"><i class="fas fa-file-invoice"></i> Bill of Supply</a>
+      <a href="revised-invoice.html" class="menu-item"><i class="fas fa-file-pen"></i> Revised Invoice</a>
+      <a href="advances.html" class="menu-item"><i class="fas fa-hand-holding-dollar"></i> Advances</a>
+      <a href="vouchers.html" class="menu-item"><i class="fas fa-receipt"></i> Vouchers</a>
+      <a href="challans.html" class="menu-item"><i class="fas fa-file-signature"></i> Delivery Challans</a>
+      <a href="amendments.html" class="menu-item"><i class="fas fa-pen-to-square"></i> Amendments</a>
+      <div class="menu-section">Warranty</div>
+      <a href="warranty-list.html" class="menu-item"><i class="fas fa-shield-halved"></i> Warranty List</a>
+      <div class="menu-section">Purchases</div>
+      <a href="vendors.html" class="menu-item"><i class="fas fa-truck"></i> Vendors</a>
+      <a href="vendor-ledger.html" class="menu-item"><i class="fas fa-book"></i> Vendor Ledger</a>
+      <a href="purchase-orders.html" class="menu-item"><i class="fas fa-file-signature"></i> Purchase Orders</a>
+      <a href="purchases.html" class="menu-item"><i class="fas fa-cart-plus"></i> New Purchase</a>
+      <a href="purchase-list.html" class="menu-item"><i class="fas fa-boxes"></i> Purchase List</a>
+      <a href="purchase-returns.html" class="menu-item"><i class="fas fa-undo"></i> Purchase Returns</a>
+      <a href="purchase-notes.html" class="menu-item"><i class="fas fa-file-invoice"></i> Purchase Credit / Debit Notes</a>
+      <div class="menu-section">Inventory</div>
+      <a href="stock.html" class="menu-item"><i class="fas fa-warehouse"></i> Stock Summary</a>
+      <a href="stock-ledger.html" class="menu-item"><i class="fas fa-clipboard-list"></i> Stock Ledger</a>
+      <a href="stock-locations.html" class="menu-item"><i class="fas fa-map-location-dot"></i> Locations</a>
+      <a href="stock-transfers.html" class="menu-item"><i class="fas fa-right-left"></i> Transfers</a>
+      <a href="stock-serials.html" class="menu-item"><i class="fas fa-barcode"></i> Serial Numbers</a>
+      <div class="menu-section">Assets</div>
+      <a href="assets.html" class="menu-item"><i class="fas fa-boxes-packing"></i> Asset Register</a>
+      <div class="menu-section">GST / Special</div>
+      <a href="eway-bills.html" class="menu-item"><i class="fas fa-truck-fast"></i> E-Way Bills</a>
+      <a href="challans.html#job-workers" class="menu-item"><i class="fas fa-industry"></i> Job Workers</a>
+      <div class="menu-section">HSN</div>
+      <a href="hsn.html#b2b" class="menu-item"><i class="fas fa-barcode"></i> B2B HSN</a>
+      <a href="hsn.html#b2c" class="menu-item"><i class="fas fa-tags"></i> B2C HSN</a>
+      <div class="menu-section">Masters</div>
+      <a href="customers.html" class="menu-item"><i class="fas fa-address-book"></i> Customers</a>
+      <a href="customer-ledger.html" class="menu-item"><i class="fas fa-book"></i> Customer Ledger</a>
+      <a href="products.html" class="menu-item"><i class="fas fa-box"></i> Products</a>
+      <div class="menu-section">Expenses</div>
+      <a href="expenses.html" class="menu-item"><i class="fas fa-receipt"></i> Expenses</a>
+      <div class="menu-section">Reports</div>
+      <a href="reports.html" class="menu-item"><i class="fas fa-chart-bar"></i> Reports &amp; Export</a>
+      <a href="product-sales.html" class="menu-item"><i class="fas fa-ranking-star"></i> Product Sales</a>
+      <a href="gstr3b.html" class="menu-item"><i class="fas fa-calculator"></i> GSTR-3B Summary</a>
+      <a href="document-register.html" class="menu-item"><i class="fas fa-book-open"></i> Document Register</a>
+      <a href="cheque-calendar.html" class="menu-item active"><i class="fas fa-calendar-check"></i> Cheque Calendar</a>
+      <div class="menu-section">Settings</div>
+      <a href="#" class="menu-item" onclick="openProfileModal();return false;"><i class="fas fa-building"></i> Business Profile</a>
+    </nav>
+    <div class="sidebar-user">
+      <div class="user-avatar"><i class="fas fa-user"></i></div>
+      <div class="user-info" onclick="openSettingsModal()" title="Click to open settings">
+        <div class="user-name" id="navUserName">User</div>
+        <div class="user-role">GST Manager</div>
+      </div>
+      <button type="button" class="btn-logout btn-settings" onclick="openSettingsModal()" title="Settings"><i class="fas fa-cog"></i></button>
+      <button type="button" class="btn-logout" id="logoutBtn" title="Logout"><i class="fas fa-sign-out-alt"></i></button>
+    </div>
+  </aside>
+
+  <div class="main-content">
+    <div class="top-bar">
+      <button type="button" class="menu-toggle" id="menuToggle" aria-label="Toggle sidebar menu"><i class="fas fa-bars"></i></button>
+      <span class="page-title"><i class="fas fa-boxes-packing"></i>Asset Register</span>
+      <button type="button" class="btn btn-secondary btn-sm btn-icon ml-auto" onclick="openGlobalSearch()" title="Search everywhere (Ctrl+K)" aria-label="Global search"><i class="fas fa-search"></i></button>
+    </div>
+
+    <div class="content">
+      <p class="text-muted-sm mb-16"><i class="fas fa-info-circle"></i>
+        What this business owns and uses rather than sells &mdash; machines, tools, vehicles,
+        computers, furniture. Each one gets its own AST number. Depreciation, maintenance
+        history and disposal arrive in later phases; this is the register itself.</p>
+
+      <div class="as-tiles" id="asTotals"></div>
+
+      <div class="card mb-20">
+        <div class="card-body">
+          <div class="as-toolbar">
+            <div class="form-group as-grow">
+              <label for="asSearch">Search</label>
+              <input type="text" class="form-control" id="asSearch" oninput="onAssetSearchInput()"
+                     placeholder="Number, name, tag, serial, vendor&hellip;" autocomplete="off">
+            </div>
+            <div class="form-group">
+              <label for="asStatus">Status</label>
+              <select class="form-control" id="asStatus" onchange="loadAssets()">
+                <option value="">Any status</option>
+                <option value="active">Active</option>
+                <option value="idle">Idle</option>
+                <option value="under_repair">Under repair</option>
+                <option value="transferred">Transferred</option>
+                <option value="disposed">Disposed</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="asCategory">Category</label>
+              <select class="form-control" id="asCategory" onchange="loadAssets()">
+                <option value="">Any category</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="asLocation">Location</label>
+              <select class="form-control" id="asLocation" onchange="loadAssets()">
+                <option value="">Any location</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="asFrom">Bought from</label>
+              <input type="date" class="form-control" id="asFrom" onchange="loadAssets()">
+            </div>
+            <div class="form-group">
+              <label for="asTo">to</label>
+              <input type="date" class="form-control" id="asTo" onchange="loadAssets()">
+            </div>
+            <div class="form-group">
+              <button type="button" class="btn btn-secondary" onclick="clearAssetFilters()">
+                <i class="fas fa-rotate-left"></i> Clear</button>
+            </div>
+            <div class="form-group ml-auto">
+              <button type="button" class="btn btn-primary d-none" id="asNewBtn" onclick="openAssetForm()">
+                <i class="fas fa-plus"></i> New Asset</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-body">
+          <div class="table-wrapper">
+            <table class="table">
+              <thead><tr>
+                <th>AST No.</th><th>Name</th><th>Category</th><th>Tag / Serial</th>
+                <th>Location</th><th>Bought</th><th class="text-right">Cost</th>
+                <th>Status</th><th class="text-right">Actions</th>
+              </tr></thead>
+              <tbody id="asListBody">
+                <tr><td colspan="9" class="text-center text-muted">Loading&hellip;</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div id="asPagination"></div>
+        </div>
+      </div>
+
+      <!-- Create / edit. One form for both, as every other register here
+           does: the fields and their rules are identical and a second copy
+           would be a second place for them to drift. -->
+      <div class="modal" id="asFormModal">
+        <div class="modal-content modal-lg">
+          <div class="modal-header">
+            <h2 id="asFormTitle">New Asset</h2>
+            <button type="button" class="modal-close" onclick="closeAssetForm()" aria-label="Close">&times;</button>
+          </div>
+          <div class="modal-body">
+            <div id="asFormError" class="alert alert-danger d-none"></div>
+            <div class="as-form-grid">
+              <div class="form-group as-span">
+                <label for="asfName">Asset name <span class="text-danger">*</span></label>
+                <input type="text" class="form-control" id="asfName" maxlength="200"
+                       placeholder="e.g. Lathe machine, Dell laptop, Tata Ace" autocomplete="off">
+              </div>
+              <div class="form-group">
+                <label for="asfNumber">Asset number</label>
+                <input type="text" class="form-control" id="asfNumber" disabled
+                       title="Issued automatically when you save">
+                <span class="as-sub">Issued automatically.</span>
+              </div>
+              <div class="form-group">
+                <label for="asfCategory">Category</label>
+                <select class="form-control" id="asfCategory"></select>
+                <span class="as-sub" id="asfCategoryHint"></span>
+              </div>
+              <div class="form-group">
+                <label for="asfTag">Asset tag</label>
+                <input type="text" class="form-control" id="asfTag" maxlength="60"
+                       placeholder="Your own sticker number" autocomplete="off">
+                <span class="as-sub">Must be unique. Optional.</span>
+              </div>
+              <div class="form-group">
+                <label for="asfSerial">Serial number</label>
+                <input type="text" class="form-control" id="asfSerial" maxlength="120"
+                       placeholder="From the maker's plate" autocomplete="off">
+              </div>
+              <div class="form-group">
+                <label for="asfPurchaseDate">Purchase date</label>
+                <input type="date" class="form-control" id="asfPurchaseDate">
+              </div>
+              <div class="form-group">
+                <label for="asfCost">Purchase cost</label>
+                <input type="number" class="form-control" id="asfCost" min="0" step="0.01" value="0">
+                <span class="as-sub">Zero is allowed for a donated or inherited asset.</span>
+              </div>
+              <div class="form-group">
+                <label for="asfVendor">Vendor</label>
+                <select class="form-control" id="asfVendor" onchange="onAssetVendorChange()"></select>
+              </div>
+              <div class="form-group">
+                <label for="asfVendorName">Vendor name</label>
+                <input type="text" class="form-control" id="asfVendorName" maxlength="200"
+                       placeholder="If they are not in the vendor list" autocomplete="off">
+              </div>
+              <div class="form-group">
+                <label for="asfInvoiceRef">Bill reference</label>
+                <input type="text" class="form-control" id="asfInvoiceRef" maxlength="120"
+                       placeholder="The vendor's own bill number" autocomplete="off">
+              </div>
+              <div class="form-group">
+                <label for="asfInService">In service from</label>
+                <input type="date" class="form-control" id="asfInService">
+                <span class="as-sub">When it was actually put to use.</span>
+              </div>
+              <div class="form-group">
+                <label for="asfLocation">Location</label>
+                <select class="form-control" id="asfLocation"></select>
+              </div>
+              <div class="form-group">
+                <label for="asfStatus">Status</label>
+                <select class="form-control" id="asfStatus">
+                  <option value="active">Active</option>
+                  <option value="idle">Idle</option>
+                </select>
+                <span class="as-sub">Under repair, transferred and disposed arrive with their own phases.</span>
+              </div>
+              <div class="form-group as-span">
+                <label for="asfNotes">Notes</label>
+                <textarea class="form-control" id="asfNotes" rows="2" maxlength="4000"></textarea>
+              </div>
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" onclick="closeAssetForm()">Cancel</button>
+            <button type="button" class="btn btn-primary" id="asfSaveBtn" onclick="saveAssetForm()">
+              <i class="fas fa-save"></i> Save Asset</button>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+<script>
+document.addEventListener('DOMContentLoaded', () => { initAssetRegister(); });
+</script>
+</body>
+</html>

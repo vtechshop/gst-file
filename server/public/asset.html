@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Asset - GST Management System</title>
+  <link rel="stylesheet" href="client/css/style.css?v=35">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
+  <script src="shared/india-districts.js?v=29"></script>
+  <script src="client/js/api/apiClient.js?v=30"></script>
+  <script src="client/js/api/backup.js?v=29"></script>
+  <script src="client/js/core/config.js?v=33"></script>
+  <script src="client/js/api/product-sync.js?v=39"></script>
+  <script src="client/js/core/auth.js?v=30"></script>
+  <script src="shared/access-modules.js?v=5"></script>
+  <script src="client/js/core/access.js?v=4"></script>
+  <script src="client/js/utilities/utils.js?v=36"></script>
+  <script src="client/js/core/search.js?v=29"></script>
+  <script src="client/js/pages/profile.js?v=43"></script>
+  <script src="client/js/pages/asset-detail.js?v=2"></script>
+
+  <style>
+    /* Page-scoped: the detail cards and the audit trail. Colours come from
+       variables so the dark theme needs no second copy. */
+    .ad-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0 24px; }
+    .ad-field { padding: 8px 0; border-bottom: 1px solid var(--border); }
+    .ad-field:last-child { border-bottom: 0; }
+    .ad-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .4px;
+                color: var(--text-muted); display: block; margin-bottom: 2px; }
+    .ad-value { font-size: 14px; }
+    .ad-value.ad-num { font-variant-numeric: tabular-nums; }
+    .ad-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; margin-bottom: 4px; }
+    .ad-head h1 { font-size: 22px; margin: 0; }
+    .ad-number { font-variant-numeric: tabular-nums; color: var(--text-muted); font-weight: 600; }
+    .ad-trail { list-style: none; margin: 0; padding: 0; }
+    .ad-trail li { padding: 10px 0 10px 18px; border-left: 2px solid var(--border); position: relative; }
+    .ad-trail li::before { content: ''; position: absolute; left: -5px; top: 16px; width: 8px; height: 8px;
+                           border-radius: 50%; background: var(--border); }
+    .ad-trail li.ad-created::before { background: var(--success); }
+    .ad-trail li.ad-updated::before { background: var(--primary); }
+    .ad-trail li.ad-deleted::before { background: var(--danger); }
+    .ad-when { font-size: 12px; color: var(--text-muted); }
+    .ad-change { font-size: 13px; margin-top: 4px; }
+    .ad-change code { font-size: 12px; }
+  </style>
+</head>
+<body>
+<div class="app-layout">
+
+  <aside class="sidebar">
+    <a class="sidebar-brand" href="dashboard.html">
+      <div class="brand-icon"><i class="fas fa-file-invoice-dollar"></i></div>
+      <span>GST Invoice<br>Management</span>
+    </a>
+    <nav class="sidebar-menu">
+      <div class="menu-section">Main</div>
+      <a href="dashboard.html" class="menu-item"><i class="fas fa-tachometer-alt"></i> Dashboard</a>
+      <div class="menu-section">Invoices / Sales</div>
+      <a href="invoice.html" class="menu-item"><i class="fas fa-plus-circle"></i> New Invoice</a>
+      <a href="invoice-list.html" class="menu-item"><i class="fas fa-list-alt"></i> Invoice List</a>
+      <a href="proforma.html" class="menu-item"><i class="fas fa-file-contract"></i> New Proforma</a>
+      <a href="proforma-list.html" class="menu-item"><i class="fas fa-folder-open"></i> Proforma Invoices</a>
+      <a href="cdnotes.html" class="menu-item"><i class="fas fa-file-minus"></i> Credit / Debit Notes</a>
+      <a href="sales-returns.html" class="menu-item"><i class="fas fa-rotate-left"></i> Sales Returns</a>
+      <a href="bill-of-supply.html" class="menu-item"><i class="fas fa-file-invoice"></i> Bill of Supply</a>
+      <a href="revised-invoice.html" class="menu-item"><i class="fas fa-file-pen"></i> Revised Invoice</a>
+      <a href="advances.html" class="menu-item"><i class="fas fa-hand-holding-dollar"></i> Advances</a>
+      <a href="vouchers.html" class="menu-item"><i class="fas fa-receipt"></i> Vouchers</a>
+      <a href="challans.html" class="menu-item"><i class="fas fa-file-signature"></i> Delivery Challans</a>
+      <a href="amendments.html" class="menu-item"><i class="fas fa-pen-to-square"></i> Amendments</a>
+      <div class="menu-section">Warranty</div>
+      <a href="warranty-list.html" class="menu-item"><i class="fas fa-shield-halved"></i> Warranty List</a>
+      <div class="menu-section">Purchases</div>
+      <a href="vendors.html" class="menu-item"><i class="fas fa-truck"></i> Vendors</a>
+      <a href="vendor-ledger.html" class="menu-item"><i class="fas fa-book"></i> Vendor Ledger</a>
+      <a href="purchase-orders.html" class="menu-item"><i class="fas fa-file-signature"></i> Purchase Orders</a>
+      <a href="purchases.html" class="menu-item"><i class="fas fa-cart-plus"></i> New Purchase</a>
+      <a href="purchase-list.html" class="menu-item"><i class="fas fa-boxes"></i> Purchase List</a>
+      <a href="purchase-returns.html" class="menu-item"><i class="fas fa-undo"></i> Purchase Returns</a>
+      <a href="purchase-notes.html" class="menu-item"><i class="fas fa-file-invoice"></i> Purchase Credit / Debit Notes</a>
+      <div class="menu-section">Inventory</div>
+      <a href="stock.html" class="menu-item"><i class="fas fa-warehouse"></i> Stock Summary</a>
+      <a href="stock-ledger.html" class="menu-item"><i class="fas fa-clipboard-list"></i> Stock Ledger</a>
+      <a href="stock-locations.html" class="menu-item"><i class="fas fa-map-location-dot"></i> Locations</a>
+      <a href="stock-transfers.html" class="menu-item"><i class="fas fa-right-left"></i> Transfers</a>
+      <a href="stock-serials.html" class="menu-item"><i class="fas fa-barcode"></i> Serial Numbers</a>
+      <div class="menu-section">Assets</div>
+      <a href="assets.html" class="menu-item"><i class="fas fa-boxes-packing"></i> Asset Register</a>
+      <div class="menu-section">GST / Special</div>
+      <a href="eway-bills.html" class="menu-item"><i class="fas fa-truck-fast"></i> E-Way Bills</a>
+      <a href="challans.html#job-workers" class="menu-item"><i class="fas fa-industry"></i> Job Workers</a>
+      <div class="menu-section">HSN</div>
+      <a href="hsn.html#b2b" class="menu-item"><i class="fas fa-barcode"></i> B2B HSN</a>
+      <a href="hsn.html#b2c" class="menu-item"><i class="fas fa-tags"></i> B2C HSN</a>
+      <div class="menu-section">Masters</div>
+      <a href="customers.html" class="menu-item"><i class="fas fa-address-book"></i> Customers</a>
+      <a href="customer-ledger.html" class="menu-item"><i class="fas fa-book"></i> Customer Ledger</a>
+      <a href="products.html" class="menu-item"><i class="fas fa-box"></i> Products</a>
+      <div class="menu-section">Expenses</div>
+      <a href="expenses.html" class="menu-item"><i class="fas fa-receipt"></i> Expenses</a>
+      <div class="menu-section">Reports</div>
+      <a href="reports.html" class="menu-item"><i class="fas fa-chart-bar"></i> Reports &amp; Export</a>
+      <a href="product-sales.html" class="menu-item"><i class="fas fa-ranking-star"></i> Product Sales</a>
+      <a href="gstr3b.html" class="menu-item"><i class="fas fa-calculator"></i> GSTR-3B Summary</a>
+      <a href="document-register.html" class="menu-item"><i class="fas fa-book-open"></i> Document Register</a>
+      <a href="cheque-calendar.html" class="menu-item active"><i class="fas fa-calendar-check"></i> Cheque Calendar</a>
+      <div class="menu-section">Settings</div>
+      <a href="#" class="menu-item" onclick="openProfileModal();return false;"><i class="fas fa-building"></i> Business Profile</a>
+    </nav>
+    <div class="sidebar-user">
+      <div class="user-avatar"><i class="fas fa-user"></i></div>
+      <div class="user-info" onclick="openSettingsModal()" title="Click to open settings">
+        <div class="user-name" id="navUserName">User</div>
+        <div class="user-role">GST Manager</div>
+      </div>
+      <button type="button" class="btn-logout btn-settings" onclick="openSettingsModal()" title="Settings"><i class="fas fa-cog"></i></button>
+      <button type="button" class="btn-logout" id="logoutBtn" title="Logout"><i class="fas fa-sign-out-alt"></i></button>
+    </div>
+  </aside>
+
+  <div class="main-content">
+    <div class="top-bar">
+      <button type="button" class="menu-toggle" id="menuToggle" aria-label="Toggle sidebar menu"><i class="fas fa-bars"></i></button>
+      <span class="page-title"><i class="fas fa-box"></i><span id="adPageTitle">Asset</span></span>
+      <button type="button" class="btn btn-secondary btn-sm btn-icon ml-auto" onclick="openGlobalSearch()" title="Search everywhere (Ctrl+K)" aria-label="Global search"><i class="fas fa-search"></i></button>
+    </div>
+
+    <div class="content">
+      <div id="adMissing" class="alert alert-danger d-none"></div>
+
+      <div id="adBody" class="d-none">
+        <div class="ad-head">
+          <h1 id="adName">&nbsp;</h1>
+          <span class="ad-number" id="adNumber"></span>
+          <span id="adStatusBadge"></span>
+          <span class="ml-auto">
+            <a class="btn btn-secondary btn-sm" href="assets.html"><i class="fas fa-arrow-left"></i> Register</a>
+            <button type="button" class="btn btn-primary btn-sm d-none" id="adEditBtn" onclick="adEdit()">
+              <i class="fas fa-pen"></i> Edit</button>
+          </span>
+        </div>
+
+        <div class="card mb-20">
+          <div class="card-header"><h2><i class="fas fa-tag"></i> Identity</h2></div>
+          <div class="card-body">
+            <div class="ad-grid">
+              <div class="ad-field"><span class="ad-label">Asset name</span>
+                <span class="ad-value" id="adfName"></span></div>
+              <div class="ad-field"><span class="ad-label">Asset number</span>
+                <span class="ad-value ad-num" id="adfNumber"></span></div>
+              <div class="ad-field"><span class="ad-label">Category</span>
+                <span class="ad-value" id="adfCategory"></span></div>
+              <div class="ad-field"><span class="ad-label">Asset tag</span>
+                <span class="ad-value" id="adfTag"></span></div>
+              <div class="ad-field"><span class="ad-label">Serial number</span>
+                <span class="ad-value" id="adfSerial"></span></div>
+              <div class="ad-field"><span class="ad-label">Location</span>
+                <span class="ad-value" id="adfLocation"></span></div>
+              <div class="ad-field"><span class="ad-label">Status</span>
+                <span class="ad-value" id="adfStatus"></span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card mb-20">
+          <div class="card-header"><h2><i class="fas fa-indian-rupee-sign"></i> Purchase &amp; value</h2></div>
+          <div class="card-body">
+            <div class="ad-grid">
+              <div class="ad-field"><span class="ad-label">Purchase date</span>
+                <span class="ad-value" id="adfPurchaseDate"></span></div>
+              <div class="ad-field"><span class="ad-label">Purchase cost</span>
+                <span class="ad-value ad-num" id="adfCost"></span></div>
+              <div class="ad-field"><span class="ad-label">Vendor</span>
+                <span class="ad-value" id="adfVendor"></span></div>
+              <div class="ad-field"><span class="ad-label">Bill reference</span>
+                <span class="ad-value" id="adfInvoiceRef"></span></div>
+              <div class="ad-field"><span class="ad-label">In service from</span>
+                <span class="ad-value" id="adfInService"></span></div>
+              <div class="ad-field"><span class="ad-label">Notes</span>
+                <span class="ad-value" id="adfNotes"></span></div>
+            </div>
+            <p class="text-muted-sm mt-16 mb-0"><i class="fas fa-info-circle"></i>
+              Depreciation and current book value are computed in Phase 3. Nothing on this
+              page is posted to accounting.</p>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><h2><i class="fas fa-clock-rotate-left"></i> Audit history</h2></div>
+          <div class="card-body">
+            <ul class="ad-trail" id="adTrail"></ul>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+<script>
+document.addEventListener('DOMContentLoaded', () => { initAssetDetail(); });
+</script>
+</body>
+</html>

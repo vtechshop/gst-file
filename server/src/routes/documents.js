@@ -98,6 +98,18 @@ const DOCUMENT_TABLES = {
   // number column is warranty_number rather than document_number.
   warranty:        { table: 'warranties', series: 'warranty', numberCol: 'warranty_number' },
 
+  // The Asset Register draws its own numbers (AST-#####) so an asset can
+  // never consume a tax invoice number. Like the warranty register it has
+  // no line items, and its number column is asset_number.
+  //
+  // It is here for the numbering book and the duplicate check only. An
+  // asset is NOT a document this business issues to anyone: it reports in
+  // no return, which is why it is deliberately absent from
+  // GST_DOCUMENT_TYPES in client/js/utilities/utils.js and therefore from
+  // the Document Register. Everything an asset does beyond being a
+  // numbered record lives in routes/assets.js.
+  asset:           { table: 'assets', series: 'asset', numberCol: 'asset_number' },
+
   bill_of_supply:  { table: 'bill_of_supply', series: 'bill_of_supply',
                      items: 'bill_of_supply_items', itemsFk: 'bill_of_supply_id' },
 
@@ -140,7 +152,10 @@ const DEFAULT_DOCUMENT_FORMATS = {
   // 'PO/2026/09/#####'. The formatter substitutes the digits and nothing
   // else - there are no date tokens, by design.
   purchase_order:  'PO-#####',
-  warranty:        'WAR-#####'
+  warranty:        'WAR-#####',
+  // The Asset Register's own book. A tenant wanting AST/2026/00001
+  // configures 'AST/2026/#####' in Settings, same as any other book.
+  asset:           'AST-#####'
 };
 
 // What to call the number in a message a person reads. Falls back to the

@@ -29,8 +29,8 @@ const {
 } = require('../utils/validation');
 
 // The author column every tenant table now carries (see
-// migration_employee_accounts.sql). Two tables in this registry do not have
-// one, and both are read rather than raised:
+// migration_employee_accounts.sql). Three tables in this registry are not
+// author-scoped, and all three are read rather than raised:
 //
 //   * `profiles` describes the account itself, so there is no separate
 //     author to record.
@@ -42,11 +42,18 @@ const {
 //     would come back empty and a bank transfer would be unrecordable by
 //     exactly the employees who were granted Payments. Scope answers
 //     "which documents did I raise"; it is not a question about a lookup.
+//   * `asset_categories` is the same kind of list, for the same reason.
+//     An Admin maintains it because a category carries an Income Tax
+//     depreciation block and rate; every employee granted the Asset
+//     Register chooses from it. Author-scoped, the category picker would
+//     be empty for exactly the employees who are meant to file assets.
 //
-// Naming a table here keeps `created_by` out of its SELECT list as well,
-// which is what it needs: the column does not exist on it.
+// For the first two, naming a table here also keeps `created_by` out of
+// its SELECT list, which is what they need: the column does not exist on
+// them. asset_categories DOES carry one - its audit trail records who
+// added a category - and it is simply not read back through this router.
 const AUTHOR_COLUMN = 'created_by';
-const UNAUTHORED_TABLES = new Set(['profiles', 'bank_accounts']);
+const UNAUTHORED_TABLES = new Set(['profiles', 'bank_accounts', 'asset_categories']);
 const hasAuthor = (table) => !UNAUTHORED_TABLES.has(table);
 
 // Whose data is this request operating in?
@@ -926,6 +933,49 @@ const TABLES = {
   },
   expense_categories: {
     columns: ['id','user_id','name','description','created_at','updated_at']
+  },
+  // ── Asset Register (Phase 1) ──────────────────────────────────────
+  // The categories an asset is filed under. it_block_name and
+  // depreciation_rate carry the Income Tax Act block and its rate; Phase 1
+  // stores them and computes nothing with them.
+  //
+  // Admin-only through middleware/access.js (the `settings` module), with a
+  // GET exception for anyone who can view the Asset Register - see
+  // API_READ_EXCEPTIONS in shared/access-modules.js. A category sets a tax
+  // rate, so writing one is not day-to-day work.
+  asset_categories: {
+    columns: ['id','user_id','name','it_block_name','depreciation_rate',
+      'description','active','created_at','updated_at']
+  },
+  // The register itself. READ-ONLY here: routes/assets.js owns every write.
+  //
+  // readOnly rather than a column allow-list, because the checks an asset
+  // write needs cannot be expressed as one:
+  //
+  //   * the AST-##### number and its audit entry must be drawn in the same
+  //     transaction as the insert, which a generic insert cannot do;
+  //   * category_id, vendor_id and location_id must be proved to belong to
+  //     THIS tenant - a foreign key only proves the row exists, and an id
+  //     from another company satisfies it perfectly well;
+  //   * status is one of five values in the database but only two of them
+  //     ('active', 'idle') belong to Phase 1. The other three are set by
+  //     Phases 4, 6 and 7 alongside the record that justifies them, so a
+  //     generic PATCH would let an asset claim it was disposed with no
+  //     disposal behind it;
+  //   * the Phase 2 and Phase 6 columns (purchase_id, purchase_item_id,
+  //     product_id, serial_id, assigned_employee_id) are declared but not
+  //     writable yet - approved decisions D5, D3 and D4.
+  //
+  // Reads keep the whole generic surface (filters, ordering, projection,
+  // employee record scope), which is all the register's pages need.
+  assets: {
+    readOnly: true,
+    columns: ['id','user_id','asset_number','document_series','name',
+      'category_id','category_name','asset_tag','serial_number',
+      'purchase_date','purchase_cost','vendor_id','vendor_name','invoice_reference',
+      'in_service_date','location_id','status','notes',
+      'purchase_id','purchase_item_id','product_id','serial_id','assigned_employee_id',
+      'created_at','updated_at']
   },
   expenses: {
     columns: ['id','user_id','category_id','category_name','expense_date','amount',

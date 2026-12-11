@@ -78,6 +78,20 @@
       pages: ['stock.html', 'stock-ledger.html', 'stock-locations.html', 'stock-transfers.html', 'stock-serials.html'],
       api: ['/stock'] },
 
+    // ── Asset Register (Phase 1) ──
+    // Two pages: the register and one asset. asset.html is gated here but
+    // carries no sidebar link of its own, exactly as purchase-order.html
+    // is reached from the Purchase Orders list rather than the menu.
+    //
+    // /asset_categories is NOT here. A category carries the Income Tax
+    // depreciation block and its rate, which is a tax setting rather than
+    // day-to-day data, so it lives in the Admin-only `settings` module -
+    // with a read exception below, the same arrangement bank_accounts has,
+    // so an employee granted the register can still fill the category
+    // picker.
+    { key: 'assets', label: 'Asset Register', pages: ['assets.html', 'asset.html'],
+      api: ['/assets'] },
+
     { key: 'expenses', label: 'Expenses', pages: ['expenses.html'], api: ['/expenses', '/expense_categories'] },
 
     { key: 'reports', label: 'Reports, GST Returns & Export',
@@ -96,7 +110,8 @@
     // GET on /bank_accounts is still Admin-only.
     { key: 'settings', label: 'Company & GST Settings', adminOnly: true,
       pages: ['bank-accounts.html'],
-      api: ['/profiles', '/uploads', '/backup', '/import_mappings', '/gst', '/bank_accounts'] },
+      api: ['/profiles', '/uploads', '/backup', '/import_mappings', '/gst', '/bank_accounts',
+        '/asset_categories'] },
     { key: 'employees', label: 'Employee Management', adminOnly: true, pages: ['employees.html'],
       api: ['/employees'] }
   ];
@@ -127,7 +142,14 @@
   // page ever has to decide in advance, the fact is already here and
   // cannot drift from what the server enforces.
   const API_READ_EXCEPTIONS = [
-    { prefix: '/bank_accounts', module: 'payments' }
+    { prefix: '/bank_accounts', module: 'payments' },
+    // An asset names the category it is filed under, so the register's
+    // category picker cannot be built without this list. Same shape as
+    // bank_accounts above: GET and HEAD only, and only `view` on the
+    // Asset Register. Creating, renaming or deactivating a category -
+    // and therefore setting its depreciation block and rate - stays with
+    // the Admin.
+    { prefix: '/asset_categories', module: 'assets' }
   ];
 
   // Which module's `view` permits this request, if it is a read of an
@@ -145,7 +167,7 @@
     return null;
   }
 
-  // ── /api/documents: one shared router, thirteen document types ──────
+  // ── /api/documents: one shared router, fourteen document types ─────
   //
   // routes/documents.js serves every numbered document through one
   // :type parameter, so the path alone does not say which module a
@@ -156,12 +178,15 @@
   // employee granted Vouchers could read vouchers and not number one. So
   // the TYPE is mapped to the module, and the ACTION comes from what the
   // endpoint does. The keys are routes/documents.js's own DOCUMENT_TABLES
-  // keys, all thirteen of them.
+  // keys, all fourteen of them.
   //
   // Invoices are deliberately absent: they are not numbered through this
   // router. routes/invoices.js allocates its own numbers and is already
   // gated by the `invoices` module, so an Invoice Create permission
   // already governs invoice numbering.
+  //
+  // Test N1 in tests/employee-hardening.test.js asserts this map and
+  // DOCUMENT_TABLES cover each other exactly, in both directions.
   const DOCUMENT_TYPE_MODULE = {
     proforma_invoice: 'proforma',
     receipt_voucher:  'vouchers',
@@ -175,7 +200,11 @@
     dc_job_work:      'challans',
     dc_approval:      'challans',
     dc_liquid_gas:    'challans',
-    dc_other:         'challans'
+    dc_other:         'challans',
+    // The Asset Register's own book (AST-#####). Mapped so an employee
+    // granted Asset Register can actually number an asset; without an
+    // entry here no permission could allow it.
+    asset:            'assets'
   };
 
   // What a /documents request needs, as { module, action } - or

@@ -339,12 +339,14 @@ test('C9 NOT NULL on user_id is untouched', async () => {
   // The snapshot covers every pg_attribute row named user_id, index
   // columns included, so NOT NULL is counted on the `|true` lines exactly
   // as the original assertion did.
-  // 49 since bank_accounts joined them. Counted rather than pinned would
+  // 51 since bank_accounts (one) and the Asset Register's assets and
+  // asset_categories (two) joined them. Counted rather than pinned would
   // assert nothing here, because the snapshot it is compared against is
   // the same query - the number is what says a column did not lose NOT
-  // NULL while this migration ran.
-  assert.equal(tenant.filter(l => l.endsWith('|true')).length, 49,
-    'all 49 tenant user_id columns are still NOT NULL');
+  // NULL while this migration ran. It is updated deliberately, in the same
+  // change that adds a tenant table, which is the point of pinning it.
+  assert.equal(tenant.filter(l => l.endsWith('|true')).length, 51,
+    'all 51 tenant user_id columns are still NOT NULL');
 });
 
 test('C10 ON UPDATE behaviour is preserved', async () => {
@@ -648,14 +650,28 @@ test('C28 order A: cascade protection, then bank accounts', async () => {
     await unwindToPreMigration();
     assert.equal(await deltypeCount('r'), 0, 'starting from the unprotected shape');
     const before = await deltypeCount('c');
-    assert.equal(before, 49, 'the 49 required keys, all CASCADE, with no bank_accounts yet');
+    // OWNERSHIP rather than a literal. The rollback converts every
+    // ownership key it FINDS, not only the 49 this file was written
+    // against, so the total grows with the schema: 49 originally, 50 once
+    // bank_accounts existed, 52 with the Asset Register's two tables.
+    // What these assertions are actually about is the migration's EFFECT -
+    // all of them CASCADE before, none after, and a table created with
+    // RESTRICT keeping it - which OWNERSHIP states without having to be
+    // re-pinned by every phase that adds a table. It is the same idiom C4,
+    // C5 and C19 already use.
+    //
+    // Minus one because unwindToPreMigration() DROPPED bank_accounts, so
+    // its key is absent for the length of this sandbox.
+    assert.equal(before, OWNERSHIP - 1, 'every ownership key CASCADE, with no bank_accounts yet');
+    assert.ok(OWNERSHIP >= 49, 'and at least the 49 this file requires by name');
 
     await db.query(MIG_SQL);
-    assert.equal(await deltypeCount('c'), 0, 'all 49 converted');
+    assert.equal(await deltypeCount('c'), 0, 'all of them converted');
     await db.query(BANK_SQL);
 
     assert.equal(await deltypeCount('c'), 0, 'the new table did not reintroduce a cascade');
-    assert.equal(await deltypeCount('r'), 50, 'its own key is RESTRICT from its CREATE TABLE');
+    assert.equal(await deltypeCount('r'), OWNERSHIP,
+      'its own key is RESTRICT from its CREATE TABLE, so the full set is back');
   });
 });
 
@@ -664,13 +680,14 @@ test('C29 order B: bank accounts, then cascade protection', async () => {
     await unwindToPreMigration();
     await db.query(BANK_SQL);
     // The mixture a naive required-set would choke on: one RESTRICT key
-    // already present while all 49 required keys are still CASCADE.
+    // already present while every ownership key is still CASCADE. See C28
+    // for why the totals are expressed against OWNERSHIP.
     assert.equal(await deltypeCount('r'), 1, 'bank_accounts.user_id only');
-    assert.equal(await deltypeCount('c'), 49);
+    assert.equal(await deltypeCount('c'), OWNERSHIP - 1);
 
     await db.query(MIG_SQL);
     assert.equal(await deltypeCount('c'), 0, 'converted, and the pre-existing RESTRICT key was no obstacle');
-    assert.equal(await deltypeCount('r'), 50);
+    assert.equal(await deltypeCount('r'), OWNERSHIP);
   });
 });
 
