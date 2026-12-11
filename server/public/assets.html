@@ -40,11 +40,26 @@
     .as-toolbar .form-group { margin-bottom: 0; }
     .as-toolbar .as-grow { flex: 1 1 220px; min-width: 180px; }
     .as-num { font-variant-numeric: tabular-nums; white-space: nowrap; }
-    .as-sub { display: block; font-size: 12px; color: var(--text-muted); }
+    .as-sub { display: block; font-size: 12px; color: var(--text-muted); line-height: 1.35; }
     /* The form is two columns on a desktop and one on a phone, which is
-       what the rest of the application's modals already do. */
-    .as-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0 16px; }
+       what the rest of the application's modals already do.
+       minmax(300px, …) rather than 220px deliberately: inside a 900px
+       modal, 220px admits a THIRD column, and three columns of uppercase
+       labels and hint lines read as a wall rather than as a form. At 300px
+       the same auto-fit settles on two, and still collapses to one on a
+       phone with no media query.
+       The row gap is the fix for the fields running into each other:
+       .form-group carries no margin of its own (style.css line 437 makes it
+       a flex column with a 5px gap), so a grid row gap of 0 left every hint
+       line touching the next label. */
+    .as-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+                    gap: 16px 20px; align-items: start; }
     .as-form-grid .as-span { grid-column: 1 / -1; }
+    /* A heading inside the grid: full width, and spaced from the block
+       above rather than below, so the first one does not open a gap under
+       the modal header. */
+    .as-form-grid .section-title { grid-column: 1 / -1; margin: 8px 0 0; }
+    .as-form-grid .section-title:first-child { margin-top: 0; }
   </style>
 </head>
 <body>
@@ -88,7 +103,7 @@
       <a href="stock-transfers.html" class="menu-item"><i class="fas fa-right-left"></i> Transfers</a>
       <a href="stock-serials.html" class="menu-item"><i class="fas fa-barcode"></i> Serial Numbers</a>
       <div class="menu-section">Assets</div>
-      <a href="assets.html" class="menu-item"><i class="fas fa-boxes-packing"></i> Asset Register</a>
+      <a href="assets.html" class="menu-item active"><i class="fas fa-boxes-packing"></i> Asset Register</a>
       <div class="menu-section">GST / Special</div>
       <a href="eway-bills.html" class="menu-item"><i class="fas fa-truck-fast"></i> E-Way Bills</a>
       <a href="challans.html#job-workers" class="menu-item"><i class="fas fa-industry"></i> Job Workers</a>
@@ -106,7 +121,7 @@
       <a href="product-sales.html" class="menu-item"><i class="fas fa-ranking-star"></i> Product Sales</a>
       <a href="gstr3b.html" class="menu-item"><i class="fas fa-calculator"></i> GSTR-3B Summary</a>
       <a href="document-register.html" class="menu-item"><i class="fas fa-book-open"></i> Document Register</a>
-      <a href="cheque-calendar.html" class="menu-item active"><i class="fas fa-calendar-check"></i> Cheque Calendar</a>
+      <a href="cheque-calendar.html" class="menu-item"><i class="fas fa-calendar-check"></i> Cheque Calendar</a>
       <div class="menu-section">Settings</div>
       <a href="#" class="menu-item" onclick="openProfileModal();return false;"><i class="fas fa-building"></i> Business Profile</a>
     </nav>
@@ -207,16 +222,39 @@
 
       <!-- Create / edit. One form for both, as every other register here
            does: the fields and their rules are identical and a second copy
-           would be a second place for them to drift. -->
-      <div class="modal" id="asFormModal">
-        <div class="modal-content modal-lg">
+           would be a second place for them to drift.
+
+           THE MARKUP THE REST OF THE APPLICATION USES. .modal-overlay is
+           the dimmed backdrop that centres the dialog and is the ONLY thing
+           .open shows (style.css: .modal-overlay { display: none } and
+           .modal-overlay.open { display: flex }). .modal is the white box
+           itself, and .modal-lg widens it to 900px.
+
+           This page previously had the two inside out - .modal as the
+           wrapper and .modal-content as the box. .modal-content is styled
+           nowhere in the stylesheet, so the form inherited the white box
+           rule meant for .modal: 500px wide, never centred, and - because
+           nothing hides a bare .modal - permanently visible, sitting under
+           the table instead of over it. Every other one of the 29 pages
+           with a dialog uses the order below. -->
+      <div class="modal-overlay" id="asFormModal">
+        <div class="modal modal-lg">
           <div class="modal-header">
-            <h2 id="asFormTitle">New Asset</h2>
-            <button type="button" class="modal-close" onclick="closeAssetForm()" aria-label="Close">&times;</button>
+            <!-- The icon is a sibling of #asFormTitle, not inside it:
+                 openAssetForm() writes the title with .textContent, which
+                 would wipe any child element. -->
+            <span class="modal-title"><i class="fas fa-boxes-packing"></i> <span id="asFormTitle">New Asset</span></span>
+            <button type="button" class="modal-close" onclick="closeAssetForm()" aria-label="Close"><i class="fas fa-times"></i></button>
           </div>
           <div class="modal-body">
             <div id="asFormError" class="alert alert-danger d-none"></div>
             <div class="as-form-grid">
+              <!-- Three headings, because fourteen fields in one run is a
+                   wall. They group the form the way someone filling it in
+                   thinks about the asset: what it is, what it cost, where
+                   it is. .section-title is the application's own heading
+                   style, already used on the purchase and profile forms. -->
+              <div class="section-title">What it is</div>
               <div class="form-group as-span">
                 <label for="asfName">Asset name <span class="text-danger">*</span></label>
                 <input type="text" class="form-control" id="asfName" maxlength="200"
@@ -244,6 +282,7 @@
                 <input type="text" class="form-control" id="asfSerial" maxlength="120"
                        placeholder="From the maker's plate" autocomplete="off">
               </div>
+              <div class="section-title">What it cost</div>
               <div class="form-group">
                 <label for="asfPurchaseDate">Purchase date</label>
                 <input type="date" class="form-control" id="asfPurchaseDate">
@@ -267,6 +306,7 @@
                 <input type="text" class="form-control" id="asfInvoiceRef" maxlength="120"
                        placeholder="The vendor's own bill number" autocomplete="off">
               </div>
+              <div class="section-title">Where it is</div>
               <div class="form-group">
                 <label for="asfInService">In service from</label>
                 <input type="date" class="form-control" id="asfInService">

@@ -298,9 +298,22 @@ test('ASP16 every page with the sidebar offers the Asset Register exactly once',
     assert.ok(pages.length > 30, dir + ' has only ' + pages.length + ' sidebar pages');
     for (const f of pages) {
       const html = rd(dir, f);
-      const hits = html.match(/<a href="assets\.html" class="menu-item"/g) || [];
+      // ` active` is allowed: every page in this application marks its OWN
+      // sidebar entry active, so on assets.html and asset.html the link
+      // reads class="menu-item active". Pinning only the inactive spelling
+      // made the test demand that the two asset pages be the only ones in
+      // the sidebar that never highlight where you are.
+      const hits = html.match(/<a href="assets\.html" class="menu-item( active)?"/g) || [];
       assert.equal(hits.length, 1,
         dir + '/' + f + ' has ' + hits.length + ' Asset Register links, expected 1');
+      // And exactly one entry is highlighted per page, on the page itself.
+      const active = html.match(/class="menu-item active"/g) || [];
+      assert.ok(active.length <= 1,
+        dir + '/' + f + ' highlights ' + active.length + ' sidebar entries, expected at most 1');
+      if (f === 'assets.html' || f === 'asset.html') {
+        assert.match(html, /<a href="assets\.html" class="menu-item active"/,
+          dir + '/' + f + ' must highlight the Asset Register, not another page');
+      }
     }
   });
 });
