@@ -18,6 +18,34 @@ page reading:
 This is a file-upload endpoint. The same user, in the same session, can use
 every other part of the site normally.
 
+### The decisive test
+
+Same signed-in user, same session, same endpoint, seconds apart. The only
+difference between the two requests is the multipart body:
+
+**A — POST /api/invoice-read with NO body**
+
+```
+400  application/json; charset=utf-8
+{"error":{"message":"Upload a PDF, image, CSV or Excel file."}}
+```
+
+That is our application answering. The request passed your edge, reached our
+Node process, cleared authentication and our permission layer, and was handled
+by our route.
+
+**B — POST /api/invoice-read with a multipart/form-data file attached**
+
+```
+403  text/html
+403 Forbidden - Access to this resource on the server is denied!
+```
+
+Authentication, session, cookies, path, method and Origin are identical in both.
+Only the multipart body differs. A request our application answers normally
+becomes a 403 purely by attaching a file, which places the decision at the edge
+and points at a rule matching the upload body.
+
 ### Why we believe this is not our application
 
 Our Node application never emits HTML. Every error it produces is JSON in a
@@ -58,6 +86,8 @@ upload is refused before it arrives.
   reached the application.
 - **Not the HTTP method, the multipart boundary format, cookies, or header
   bulk.** All varied; all reached the application.
+- **Not authentication or the session.** Test A above is made with the same
+  session and is answered normally by our application.
 - **Not our permission layer.** We traced and tested the authentication and
   module-permission middleware this route passes through, and added automated
   tests covering it. Running the identical request against the same code on a

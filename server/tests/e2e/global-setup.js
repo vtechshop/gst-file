@@ -13,7 +13,6 @@ const {
   requireScratchDatabase, freePort, startServer, writeState
 } = require('./harness');
 
-const MIGRATIONS = path.join(__dirname, '..', '..', 'db', 'migrations');
 const SCHEMA = path.join(__dirname, '..', '..', 'db', 'schema', 'schema.sql');
 
 // Fixed ids and numbers, so a failure names a row rather than "some record".
@@ -55,21 +54,37 @@ module.exports = async function globalSetup() {
   if (!built[0].ok) {
     await db.query(fs.readFileSync(SCHEMA, 'utf8'));
   }
-  // Then the additive migrations this feature depends on, in manifest order.
-  // The manifest's list lives under `order` - see db/migrations/_manifest.json.
-  const manifest = JSON.parse(fs.readFileSync(path.join(MIGRATIONS, '_manifest.json'), 'utf8'));
-  const ordered = manifest.order;
-  if (!Array.isArray(ordered) || !ordered.length) {
-    throw new Error('db/migrations/_manifest.json has no `order` array - refusing to seed '
-      + 'a database whose migrations were silently skipped.');
-  }
-  for (const file of ordered) {
-    const full = path.join(MIGRATIONS, file);
-    if (fs.existsSync(full)) {
-      try { await db.query(fs.readFileSync(full, 'utf8')); }
-      catch (e) { /* guarded and additive; already-applied is the normal case */ }
-    }
-  }
+  // NO MIGRATIONS ARE REPLAYED HERE, deliberately. This used to walk
+  // _manifest.json and apply all 53 in order, swallowing every error as
+  // "already applied, which is the normal case". That was wrong twice over
+  // and it silently corrupted the database this suite shares with the
+  // node:test suite.
+  //
+  // WHAT WENT WRONG. node-pg sends a multi-statement file as ONE simple
+  // query, so the whole file runs in an implicit transaction: a failure at
+  // the last line rolls back the first. migration_purchase_order_payments
+  // ends with a self-check asserting the count of RESTRICT foreign keys to
+  // users(id) is 50, which is true when it is applied in its proper place
+  // but false afterwards, once later migrations have added more (52 here).
+  // So on replay that file always threw and always rolled back - including
+  // its widening of payments.invoice_type to admit 'purchase_order'.
+  // migration_payments_reference, which is genuinely idempotent, had
+  // already re-added the NARROW three-value constraint earlier in the same
+  // walk and kept it. The swallowed error hid all of it.
+  //
+  // The damage landed on a different suite: every run of these specs left
+  // the scratch database unable to store a purchase-order payment, and the
+  // next `npm run test:full` failed eleven cheque-calendar tests
+  // (CC1-CC11) on a constraint violation with no apparent cause.
+  //
+  // WHY NOTHING REPLACES IT. db/schema/schema.sql, applied above, already
+  // IS the current schema - every migration is folded into it, including
+  // the four-value constraint. A fresh database therefore needs no
+  // migrations, and an existing one is whatever the node:test suite has
+  // been using successfully. Replaying over either can only subtract.
+  // A spec that needs something the database lacks should say so plainly,
+  // as tests/cheque-calendar-api.test.js and tests/bank-accounts-api.test.js
+  // already do, rather than have this quietly rewrite the schema.
 
   // A clean slate. Safe only because requireScratchDatabase() has already
   // refused anything that looks like a hosted database.

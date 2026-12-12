@@ -126,9 +126,18 @@ app.use(cors((req, callback) => {
 // so the global parser has to step aside for it — raising the limit here
 // instead would hand every other endpoint in the API the same 25mb budget
 // for no reason.
+// The two document scanners are here for the same reason: when the client
+// sends a file base64 inside JSON (the transport that gets past the host's
+// edge - see services/scanUpload.js), the body is far larger than 100kb.
+// Each route parses its own with its own limit.
 const parseJson = express.json();
+const OWN_JSON_PARSER = new Set([
+  '/api/reports/workbook',
+  '/api/invoice-read',
+  '/api/bill-read'
+]);
 app.use((req, res, next) =>
-  (req.path === '/api/reports/workbook' ? next() : parseJson(req, res, next)));
+  (OWN_JSON_PARSER.has(req.path) ? next() : parseJson(req, res, next)));
 
 // Gentle, general defense-in-depth across the whole API. A much tighter
 // limit specifically on login/register/forgot-password (the genuinely

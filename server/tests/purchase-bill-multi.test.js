@@ -88,6 +88,23 @@ function load(responder) {
       addEventListener: noop, createElement: () => mk('_new'), body: mk('_body') },
     API_BASE_URL: 'http://test/api',
     FormData: class { constructor() { this.parts = []; } append(k, v) { this.parts.push([k, v]); } },
+    // The scanner reads each file into base64 before sending it, because
+    // the production host's edge refuses multipart uploads (see
+    // fileToBase64() in client/js/pages/purchase-scan.js). These fake Files
+    // carry no bytes, so the reader encodes the NAME - which is all any
+    // responder here matches on, and it keeps each request traceable to the
+    // file that produced it.
+    FileReader: class {
+      readAsDataURL(f) {
+        const b64 = Buffer.from(String(f && f.name || ''), 'utf8').toString('base64');
+        // Asynchronous, as the real one is: a reader that called back
+        // synchronously would hide ordering bugs these tests exist to catch.
+        setTimeout(() => {
+          this.result = 'data:' + (f && f.type || 'application/octet-stream') + ';base64,' + b64;
+          if (this.onload) this.onload();
+        }, 0);
+      }
+    },
     showToast: (m, t) => toasts.push({ message: m, type: t }),
     handleApiError: (e, msg) => toasts.push({ message: msg + ': ' + ((e && e.message) || ''), type: 'error' }),
     apiErrorFrom: (res, body) => ({ message: (body && body.error && body.error.message) || 'HTTP ' + res.status, status: res.status }),
@@ -113,8 +130,16 @@ function load(responder) {
   // /api/bill-read, one document per request - the responder decides what
   // each uploaded file reads as.
   sb.fetch = async (url, opts) => {
-    const f = opts.body.parts.find(([k]) => k === 'bill')[1];
-    sent.push({ url, file: f.name, fields: opts.body.parts.map(([k]) => k) });
+    // One document per request, carried as JSON rather than multipart.
+    const body = JSON.parse(opts.body);
+    assert.strictEqual(body.files.length, 1, 'one document per request');
+    const sentFile = body.files[0];
+    // Back to the name the reader encoded, so the responder still chooses
+    // its answer by file.
+    const f = { name: Buffer.from(sentFile.data, 'base64').toString('utf8'),
+                type: sentFile.type, size: 1024, __file: true };
+    sent.push({ url, file: f.name, declaredName: sentFile.name,
+                fields: body.files.map(() => 'bill') });
     const answer = responder(f);
     if (answer instanceof Error) throw answer;
     if (answer && answer.__http) {
@@ -153,6 +178,8 @@ test('MB1 a single PDF is one bill and fills the form once', async () => {
   await upload(g, [file('BILL-001.pdf')]);
   assert.strictEqual(g.sent.length, 1, 'one request to /api/bill-read');
   assert.deepStrictEqual(g.sent[0].fields, ['bill'], 'one document per request');
+  assert.strictEqual(g.sent[0].declaredName, g.sent[0].file,
+    'the file keeps its own name across the JSON transport');
   assert.deepStrictEqual(g.queue().map(j => [j.number, j.status, j.items]), [['BILL-001', 'ready', 2]]);
   g.importNow();
   assert.strictEqual(g.form().number, 'BILL-001');
@@ -311,8 +338,14 @@ test('MB11 the single-file experience is unchanged', () => {
   // and the old messages for a file that cannot be used are kept word for word
   assert.match(SCAN, /Upload a PDF, JPG, JPEG or PNG bill\./);
   assert.match(SCAN, /That file is over 10 MB — try a smaller scan\./);
-  // the endpoint is untouched: one document, field name 'bill'
-  assert.match(SCAN, /form\.append\('bill', file\)/);
+  // The endpoint is untouched and it is still ONE DOCUMENT PER REQUEST -
+  // which is the part that matters here. What changed is only how the
+  // bytes travel: base64 inside JSON rather than multipart, because the
+  // production host's edge refuses multipart uploads to this route.
+  assert.match(SCAN, /files: \[payload\]/, 'one document per request');
+  assert.match(SCAN, /'Content-Type': 'application\/json'/, 'sent as JSON');
+  assert.doesNotMatch(SCAN, /new FormData\(\)/,
+    'multipart would be refused by the host before it reached the server');
 });
 
 test('MB12 the page asks for several files, and the scanner takes them all', () => {

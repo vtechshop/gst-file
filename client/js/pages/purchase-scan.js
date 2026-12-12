@@ -165,21 +165,41 @@ function selectScannedBill(id) {
   renderBillQueue();
 }
 
-// Plain fetch rather than apiFetch(): this is multipart, and apiFetch
-// forces Content-Type: application/json, which would stop the browser
-// from setting the multipart boundary. Same approach js/profile.js uses
-// for image uploads.
+
+// Reads a File into the base64 string the scanners are sent as.
+//
+// WHY NOT multipart. The production host's edge refuses a
+// multipart/form-data POST to either scanner with an HTML 403 that never
+// reaches the application, while a JSON body of 20 MB passes untouched.
+// This is purely about getting the bytes past that; the server accepts
+// both transports and applies identical limits and checks to each.
+//
+// readAsDataURL rather than readAsArrayBuffer because the browser does the
+// base64 for us - building it by hand over a large ArrayBuffer is slow and
+// blows the argument limit on String.fromCharCode.
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onerror = () => reject(new Error('Could not read ' + file.name));
+    // "data:<mime>;base64,<payload>" - everything after the comma.
+    r.onload = () => resolve(String(r.result).split(',')[1] || '');
+    r.readAsDataURL(file);
+  });
+}
+
+// Plain fetch rather than apiFetch(), which would send the body through
+// its own JSON handling and strip what is built here.
 async function sendBillForScan(file) {
-  const form = new FormData();
-  form.append('bill', file);
+  const payload = { name: file.name, type: file.type, data: await fileToBase64(file) };
   const token = localStorage.getItem('gst_jwt');
 
   let res;
   try {
     res = await fetch(API_BASE_URL + '/bill-read', {
       method: 'POST',
-      headers: token ? { Authorization: 'Bearer ' + token } : {},
-      body: form
+      headers: Object.assign({ 'Content-Type': 'application/json' },
+                             token ? { Authorization: 'Bearer ' + token } : {}),
+      body: JSON.stringify({ files: [payload] })
     });
   } catch {
     throw { message: 'Could not reach the server — check your connection and try again.', code: 'network', status: 0, networkError: true };

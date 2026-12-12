@@ -89,14 +89,19 @@ async function uploadOne(page) {
 
 test.describe('Invoice scanner - the request the browser really makes', () => {
 
-  test('IE1 picking a file posts multipart to /api/invoice-read, authenticated', async ({ page }) => {
+  test('IE1 picking a file posts the file as JSON to /api/invoice-read, authenticated', async ({ page }) => {
     const rec = recordScan(page);
     await openInvoice(page);
     await uploadOne(page);
 
-    // The upload is fired from a change handler, so wait for the request
-    // rather than assuming it has already gone.
-    await expect.poll(() => rec.calls.length, { timeout: 15000 }).toBeGreaterThan(0);
+    // Waits for the POST specifically, not for any recorded call. The page
+    // also issues a GET for jobs/active, which satisfied a bare
+    // calls.length check instantly and let this run before the upload had
+    // gone out at all - a race that only showed up once the client began
+    // reading the file into base64, which puts a FileReader turn between
+    // the change handler and the fetch.
+    await expect.poll(() => rec.calls.filter(c => c.method === 'POST').length,
+      { timeout: 20000 }).toBeGreaterThan(0);
 
     const post = rec.calls.find(c => c.method === 'POST');
     expect(post, 'the page posted the file somewhere').toBeTruthy();
@@ -104,9 +109,23 @@ test.describe('Invoice scanner - the request the browser really makes', () => {
     expect(post.url, 'posts to the renamed path').toContain(SCAN_PATH);
     expect(post.url, 'and never to the retired one').not.toContain(OLD_PATH);
     expect(post.auth, 'carries the bearer token').toBe('Bearer ');
-    expect(post.contentType, 'as multipart, with a boundary the browser chose')
-      .toMatch(/^multipart\/form-data; boundary=/);
-    expect(post.post, 'under the field name multer expects').toContain('name="files"');
+
+    // NOT multipart, deliberately. The production host's edge refuses a
+    // multipart POST to this route with an HTML 403 that never reaches the
+    // application, while a JSON body passes untouched, so the file travels
+    // base64 inside JSON instead. If this ever reverts to multipart the
+    // scanner breaks in production and nowhere else - which is exactly the
+    // failure this assertion exists to catch.
+    expect(post.contentType, 'as JSON, not multipart').toMatch(/^application\/json/);
+    expect(post.contentType, 'never multipart - the host blocks it')
+      .not.toMatch(/multipart/);
+
+    const sent = JSON.parse(post.post);
+    expect(Array.isArray(sent.files), 'an array of files').toBe(true);
+    expect(sent.files.length, 'the one file picked').toBe(1);
+    expect(sent.files[0].name, 'carries its real name').toBeTruthy();
+    expect(sent.files[0].type, 'and its declared type').toBeTruthy();
+    expect(sent.files[0].data, 'base64, not raw bytes').toMatch(/^[A-Za-z0-9+/]+=*$/);
   });
 
   test('IE2 the request reaches the route - it is not refused by the gate', async ({ page }) => {

@@ -37,7 +37,8 @@ const { requireAuth } = require('../middleware/auth');
 const { asyncRoute } = require('../middleware/errorHandler');
 const { INVOICE_SCHEMA, INVOICE_PROMPT } = require('../services/geminiInvoicePrompt');
 const { extractDocument, GEMINI_MODEL } = require('../services/geminiClient');
-const { makeScanLimiter, makeUploader, logScan, MAX_FILES } = require('../services/scanUpload');
+const { makeScanLimiter, makeUploader, logScan, MAX_FILES,
+        MAX_SCAN_JSON_BYTES, filesFromJsonBody, isJsonUpload } = require('../services/scanUpload');
 const scanJobs = require('../services/scanJobs');
 const { str, gstin, isoDate, lineItem, isUsableLine } = require('../services/scanNormalise');
 
@@ -56,6 +57,12 @@ const ACCEPTED_MIME = [
 
 const scanLimiter = makeScanLimiter('invoice');
 const upload = makeUploader(ACCEPTED_MIME);
+
+// The JSON transport's parser. Its own, because the global express.json()
+// in app.js runs at the 100kb default and would reject a scan outright -
+// and raising THAT would hand every endpoint in the API this budget. Same
+// arrangement reports/workbook already uses.
+const parseScanJson = express.json({ limit: MAX_SCAN_JSON_BYTES });
 
 // ── XLSX → CSV ───────────────────────────────────────
 // Every sheet is emitted, each preceded by its name, so a workbook that
@@ -130,6 +137,21 @@ function normaliseInvoice(raw, index) {
 
 // ── Route ────────────────────────────────────────────
 router.post('/', scanLimiter, (req, res, next) => {
+  // Files may arrive base64 inside JSON instead of as multipart - see the
+  // comment on filesFromJsonBody() in services/scanUpload.js for why. Both
+  // produce the same req.files, so nothing below this point changes.
+  if (isJsonUpload(req)) {
+    return parseScanJson(req, res, err => {
+      if (err) return next(err);
+      try {
+        req.files = filesFromJsonBody(req.body, ACCEPTED_MIME);
+      } catch (e) { return next(e); }
+      // The decoded buffers are the payload now; releasing the base64
+      // strings keeps one copy in memory rather than two.
+      req.body = {};
+      next();
+    });
+  }
   upload.array('files', MAX_FILES)(req, res, err => {
     if (!err) return next();
     if (err.code === 'LIMIT_FILE_SIZE') {

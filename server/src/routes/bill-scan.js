@@ -30,7 +30,8 @@ const { requireAuth } = require('../middleware/auth');
 const { asyncRoute } = require('../middleware/errorHandler');
 const { BILL_SCHEMA, BILL_PROMPT } = require('../services/geminiBillPrompt');
 const { extractDocument, GEMINI_MODEL } = require('../services/geminiClient');
-const { makeScanLimiter, makeUploader, logScan } = require('../services/scanUpload');
+const { makeScanLimiter, makeUploader, logScan,
+        MAX_SCAN_JSON_BYTES, filesFromJsonBody, isJsonUpload } = require('../services/scanUpload');
 const { str, num, gstin, isoDate, pct, lineItem, isUsableLine } = require('../services/scanNormalise');
 
 const router = express.Router();
@@ -39,6 +40,10 @@ router.use(requireAuth);
 const ACCEPTED_MIME = ['application/pdf', 'image/jpeg', 'image/jpg', 'image/png'];
 const scanLimiter = makeScanLimiter('bill');
 const upload = makeUploader(ACCEPTED_MIME);
+
+// See the note on the matching parser in routes/invoice-scan.js: its own
+// limit, because the global express.json() would refuse a scan at 100kb.
+const parseScanJson = express.json({ limit: MAX_SCAN_JSON_BYTES });
 
 // The bill's own tax breakdown, per line and in the summary block. Every
 // one of these is prefixed `reported_` and is for DISPLAY ONLY: the
@@ -204,6 +209,25 @@ function normalise(raw) {
 }
 
 router.post('/', scanLimiter, (req, res, next) => {
+  // The JSON transport, as on the invoice scanner. This route takes ONE
+  // file (upload.single), so the envelope is held to one and the result is
+  // put on req.file rather than req.files - again leaving everything
+  // downstream untouched.
+  if (isJsonUpload(req)) {
+    return parseScanJson(req, res, err => {
+      if (err) return next(err);
+      try {
+        const files = filesFromJsonBody(req.body, ACCEPTED_MIME);
+        if (files.length !== 1) {
+          const e = new Error('Upload one bill at a time.');
+          e.status = 400; e.expose = true; throw e;
+        }
+        req.file = files[0];
+      } catch (e) { return next(e); }
+      req.body = {};
+      next();
+    });
+  }
   upload.single('bill')(req, res, err => {
     if (!err) return next();
     if (err.code === 'LIMIT_FILE_SIZE') {
