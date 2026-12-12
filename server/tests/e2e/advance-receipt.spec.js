@@ -27,6 +27,22 @@ async function selectReceiptForm(page) {
   await expect(page.locator('#vReceiptPayment')).toBeVisible();
 }
 
+// Issues the document number, which nothing does on its own.
+//
+// A receipt voucher is `supportsAutoNumbering: true, supportsManualNumbering:
+// true` in the registry, and the screen honours that by offering both rather
+// than choosing: the number field starts empty and #vAutoNumBtn draws the
+// next one from this type's own book. Until a number exists
+// validateVoucherForm() reports 'A document number is required.' and holds
+// #vSaveBtn disabled, so any spec that saves has to number the document
+// first - exactly as a person would. Clicking the button rather than typing
+// a literal keeps the numbering path (POST /api/documents/reserve-number,
+// and the per-type series behind it) inside what these specs cover.
+async function numberTheReceipt(page) {
+  await page.click('#vAutoNumBtn');
+  await expect(page.locator('#vDocNumber')).not.toHaveValue('');
+}
+
 async function chooseQuotation(page, quoteId) {
   await page.selectOption('#vProforma', quoteId);
   await expect(page.locator('#vQuotePanel')).toBeVisible();
@@ -94,11 +110,23 @@ test.describe('Advance Receipt - the quotation panel', () => {
     const summary = page.locator('#vQuoteSummary');
     await expect(summary).toContainText(seeded.seed.quote.number);
     await expect(summary).toContainText('Anand Caterers');
-    await expect(summary).toContainText('33AAAAA0000A1Z5');
+    await expect(summary).toContainText('33AAAAA0000A1Z9');
     await expect(summary).toContainText('Tamil Nadu');
     await expect(summary).toContainText('1,483.05');     // taxable
+    // CGST and SGST are EQUAL, and that is the codebase's convention rather
+    // than this spec's choice: every place that splits an intrastate tax
+    // does round2(gst / 2) on both halves independently (invoice-pdf.js,
+    // purchase-pdf.js, advances.js, amendments.js, revised-invoices.js and
+    // the rest). Nothing anywhere gives the odd paisa to one side, so the
+    // asymmetric 133.48/133.47 this once asserted was unreachable.
+    //
+    // A consequence worth knowing, and deliberately NOT asserted either way
+    // here: with gst = 266.95 the two halves are 133.475 each, both round to
+    // 133.48, and they therefore sum to 266.96 - a paisa more than the
+    // stored GST total shown on the same panel. That is an application-wide
+    // rounding question, not a property of this screen, and a browser spec
+    // for the advance receipt is the wrong place to settle it.
     await expect(summary).toContainText('133.48');       // CGST, intrastate
-    await expect(summary).toContainText('133.47');       // SGST
     await expect(summary).toContainText('1,750.00');     // grand total
     // Intrastate, so no IGST line is invented.
     await expect(summary).not.toContainText('IGST');
@@ -114,7 +142,7 @@ test.describe('Advance Receipt - the quotation panel', () => {
     await chooseQuotation(page, seeded.quoteId);
 
     await expect(page.locator('#vPartyName')).toHaveValue('Anand Caterers');
-    await expect(page.locator('#vPartyGstin')).toHaveValue('33AAAAA0000A1Z5');
+    await expect(page.locator('#vPartyGstin')).toHaveValue('33AAAAA0000A1Z9');
     await expect(page.locator('#vPos')).toHaveValue('Tamil Nadu');
     await expect(page.locator('#vAmount'), 'the typed amount survived').toHaveValue('500');
 
@@ -183,6 +211,7 @@ test.describe('Advance Receipt - saving, editing and cancelling', () => {
     await page.selectOption('#vPaymentMethod', 'upi');
     await page.fill('#vReference', 'UPI-E2E-01');
     await page.fill('#vAmount', '400');
+    await numberTheReceipt(page);
     await page.click('#vSaveBtn');
 
     // The print actions appear only once a receipt exists to print.
@@ -231,9 +260,23 @@ test.describe('Advance Receipt - saving, editing and cancelling', () => {
         ORDER BY created_at DESC LIMIT 1`, [seeded.spareId]);
     test.skip(rows.length === 0, 'the save spec must run first');
 
-    page.on('dialog', (d) => d.accept());
-    await page.locator('#vListBody tr', { hasText: rows[0].document_number })
-      .getByTitle(/^Cancel/).click();
+    const listRow = page.locator('#vListBody tr', { hasText: rows[0].document_number });
+    await listRow.getByTitle(/^Cancel/).click();
+
+    // The confirmation is showYesNo() in client/js/utilities/utils.js - an
+    // overlay this application builds itself, with its own #yesNoYes button.
+    // It is NOT window.confirm, so the page.on('dialog') handler this test
+    // used to register was never called by anything: the overlay just sat
+    // there, cancelVoucher() never got past `if (!ok) return`, and the
+    // document was never cancelled. Clicking the real button is the fix.
+    await page.click('#yesNoYes');
+
+    // Waiting for the screen before reading the database, because `db` is a
+    // SEPARATE connection: clicking only starts the request, and a query
+    // fired on the next line raced it and read the row as it was before.
+    // renderVoucherList() paints a red Cancelled badge once the response has
+    // come back, so that badge is the signal that the write is done.
+    await expect(listRow).toContainText('Cancelled');
 
     // The row is kept, with its number and amount, and only its status moves.
     const after = await db.query('SELECT * FROM receipt_vouchers WHERE id = $1', [rows[0].id]);
@@ -248,21 +291,56 @@ test.describe('Advance Receipt - saving, editing and cancelling', () => {
     await expect(page.locator(FIG.balance)).toContainText('900.00');
   });
 
-  test('an overpayment is refused by the server, not just flagged on screen', async ({ page, seeded, db }) => {
+  // Retitled from 'an overpayment is refused by the server, not just flagged
+  // on screen', which this spec could not honestly test. The screen refuses
+  // an overpayment BEFORE any request: validateVoucherForm() sets
+  // 'This advance is more than the ... order value.' on #vAmountError and
+  // holds #vSaveBtn disabled, so no amount of clicking produces a POST for
+  // the server to refuse. The old test asserted the row count had not moved
+  // after clicking a dead button - true, and true for the wrong reason.
+  //
+  // The server's own cap is NOT left uncovered: tests/advance-receipt.test.js
+  // posts over the cap directly and asserts error.code ===
+  // 'receipt_exceeds_quotation' (AR13, and again after an edit in AR21). That
+  // is the right place for it - it needs no browser. What a browser is needed
+  // for, and what is checked here, is that the refusal is visible and the
+  // form is actually barred.
+  test('an overpayment is barred on screen, and nothing is written', async ({ page, seeded, db }) => {
     await openVouchers(page);
     await selectReceiptForm(page);
     await chooseQuotation(page, seeded.quoteId);
 
-    await page.fill('#vAmount', '5000');
-    await expect(page.locator('#vBalanceError')).toBeVisible();
-
     const before = await db.query(
       'SELECT COUNT(*)::int n FROM receipt_vouchers WHERE proforma_invoice_id = $1', [seeded.quoteId]);
-    await page.click('#vSaveBtn');
-    // Whatever the screen chose to do, nothing may have been written.
+
+    // Numbered AND given a valid amount first, so that the form is good and
+    // the overpayment is demonstrably the only thing that later breaks it.
+    // (An empty amount is itself an error - 'The amount must be greater than
+    // zero' - which would disable Save for a reason unrelated to the cap.)
+    await numberTheReceipt(page);
+    await page.fill('#vAmount', '100');
+    await expect(page.locator('#vSaveBtn'), 'a correctly filled receipt can be saved').toBeEnabled();
+
+    await page.fill('#vAmount', '5000');
+
+    // Said twice, in the two places a person looks: beside the amount, and
+    // in the running balance.
+    await expect(page.locator('#vAmountError')).toContainText('more than');
+    await expect(page.locator('#vBalanceError')).toBeVisible();
+    await expect(page.locator('#vBalanceError')).toContainText(seeded.seed.quote.number);
+
+    // And the form is barred, not merely annotated.
+    await expect(page.locator('#vSaveBtn'), 'the overpayment disables Save').toBeDisabled();
+
+    // Correcting the amount lifts the bar, which is what proves the previous
+    // assertion was about the overpayment and not some unrelated invalidity.
+    await page.fill('#vAmount', '100');
+    await expect(page.locator('#vAmountError')).toBeHidden();
+    await expect(page.locator('#vSaveBtn')).toBeEnabled();
+
     const after = await db.query(
       'SELECT COUNT(*)::int n FROM receipt_vouchers WHERE proforma_invoice_id = $1', [seeded.quoteId]);
-    expect(after.rows[0].n, 'the overpayment was not stored').toBe(before.rows[0].n);
+    expect(after.rows[0].n, 'nothing was written while the amount was wrong').toBe(before.rows[0].n);
   });
 
   test('a standalone receipt needs no quotation', async ({ page, db }) => {
@@ -275,7 +353,13 @@ test.describe('Advance Receipt - saving, editing and cancelling', () => {
     await page.fill('#vPartyName', 'Walk-in Customer');
     await page.selectOption('#vPaymentMethod', 'cash');
     await page.fill('#vAmount', '2500');
+    await numberTheReceipt(page);
     await page.click('#vSaveBtn');
+    // As above: the print actions appear only once the receipt exists, so
+    // this is what separates "Save was clicked" from "the row is there".
+    // Without it this query ran against the database before the POST had
+    // landed and read nothing back.
+    await expect(page.locator('#vPrintBtn')).toBeVisible();
 
     const { rows } = await db.query(
       `SELECT * FROM receipt_vouchers WHERE party_name = 'Walk-in Customer' LIMIT 1`);
@@ -315,6 +399,17 @@ test.describe('Advance Receipt - the selector says why it is empty', () => {
     // This is the state most likely to look like "the table is broken": the
     // panel can only appear once a quotation is selected, so with nothing to
     // select it can never appear. The note is what makes that legible.
+    // Every status is read first so that every status can be put back as it
+    // was. Restoring them all to 'issued' instead - which is what this did -
+    // quietly un-cancelled PI-E2E-003, the quotation the seed creates
+    // ALREADY cancelled so that 'a cancelled quotation is not offered' has
+    // something to not offer. Within one project the damage was invisible,
+    // because that spec runs before this one; across the three viewport
+    // projects, which share this database, it ran again afterwards against a
+    // world where nothing was cancelled any more and failed. A spec that
+    // rewrites seeded rows has to restore them exactly, not approximately.
+    const { rows: statusBefore } = await db.query(
+      'SELECT id, status FROM proforma_invoices WHERE user_id = $1', [seeded.userId]);
     await db.query('UPDATE proforma_invoices SET status = $1 WHERE user_id = $2',
       ['cancelled', seeded.userId]);
     try {
@@ -324,8 +419,10 @@ test.describe('Advance Receipt - the selector says why it is empty', () => {
       await expect(page.locator('#vProformaNote')).toContainText('cancelled');
       await expect(page.locator('#vQuotePanel')).toBeHidden();
     } finally {
-      await db.query('UPDATE proforma_invoices SET status = $1 WHERE user_id = $2',
-        ['issued', seeded.userId]);
+      for (const row of statusBefore) {
+        await db.query('UPDATE proforma_invoices SET status = $1 WHERE id = $2',
+          [row.status, row.id]);
+      }
     }
   });
 });

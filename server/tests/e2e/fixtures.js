@@ -27,6 +27,36 @@ function seededState() {
 // openVouchers() below, which builds an absolute URL from the state file -
 // one mechanism, and no dependency on an option resolved elsewhere.
 
+// Keeps the browser's API calls inside the harness.
+//
+// client/js/core/config.js decides the API base from the hostname it was
+// served from: ['localhost', '127.0.0.1'].includes(location.hostname) means
+// 'http://localhost:4000/api'. This harness serves from 127.0.0.1 on an
+// ephemeral port, so every page it loads resolves that branch and addresses
+// port 4000 - a port this suite never opens.
+//
+// Two consequences, and the second is why this exists:
+//   1. With nothing on 4000 the calls simply fail. The page's own CSP
+//      (default-src 'self') refuses the cross-origin request before it is
+//      even attempted, so the failure is silent apart from a console entry,
+//      and a spec sees only an element that never filled in.
+//   2. With a development server on 4000 - the normal state of a working
+//      machine - the calls SUCCEED, against whatever database that server
+//      is pointed at. That is the developer's real gst_invoicing, not the
+//      disposable one named by STOCK_TEST_DATABASE_URL. The suite would then
+//      write test rows into live local data while asserting against the
+//      scratch database, and the config's promise that nothing here can
+//      reach real data would be false for every request the browser makes.
+//
+// Rewriting the request to the harness origin removes both. The port is not
+// listened on, not trusted, and not depended upon.
+function confineApiToHarness(page) {
+  return page.route('http://localhost:4000/api/**', async (route) => {
+    const u = new URL(route.request().url());
+    await route.continue({ url: seededState().baseURL + u.pathname + u.search });
+  });
+}
+
 const test = base.test.extend({
   // The seeded world, read once per worker.
   seeded: [async ({}, use) => { await use(seededState()); }, { scope: 'worker' }],
@@ -50,6 +80,8 @@ const test = base.test.extend({
     await page.addInitScript(([key, token]) => {
       try { localStorage.setItem(key, token); } catch { /* private mode */ }
     }, [TOKEN_STORAGE_KEY, seededState().token]);
+
+    await confineApiToHarness(page);
 
     page.on('console', (msg) => {
       if (msg.type() === 'error') consoleErrors.push(msg.text());
@@ -80,4 +112,4 @@ async function openVouchers(page) {
   return page;
 }
 
-module.exports = { test, expect: base.expect, openVouchers, seededState };
+module.exports = { test, expect: base.expect, openVouchers, seededState, confineApiToHarness };

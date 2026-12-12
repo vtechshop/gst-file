@@ -67,7 +67,17 @@ module.exports = defineConfig({
     screenshot: 'only-on-failure',
     video: 'off',
     actionTimeout: 15_000,
-    navigationTimeout: 30_000
+    navigationTimeout: 30_000,
+
+    // Needed for confineApiToHarness() in fixtures.js to work at all.
+    // The pages ship Content-Security-Policy: default-src 'self', and the
+    // browser applies that in the renderer BEFORE a request is handed to
+    // Playwright's router - so the cross-origin call config.js builds for
+    // port 4000 is refused outright and the route handler never fires.
+    // Bypassing CSP lets the request reach the handler, which then rewrites
+    // it to this harness's own origin. Nothing cross-origin is actually
+    // fetched; the header is relaxed only so it can be redirected.
+    bypassCSP: true
   },
 
   projects: [

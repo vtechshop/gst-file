@@ -33,6 +33,13 @@ module.exports = async function globalSetup() {
   const databaseUrl = requireScratchDatabase();
   process.env.DATABASE_URL = databaseUrl;
   process.env.JWT_SECRET = process.env.JWT_SECRET || 'e2e-advance-receipt-secret';
+  // This suite is not a person. Three viewport projects over one shared
+  // server make several hundred API calls a minute, and the production
+  // ceiling of 600 per 15 minutes was being reached partway through the run:
+  // from there every page opened answered 429 and the specs failed on empty
+  // dropdowns rather than on anything they were written to check. Raised for
+  // the harness only - see the comment on the limiter in src/app.js.
+  process.env.API_RATE_LIMIT = process.env.API_RATE_LIMIT || '100000';
 
   const db = new Client({ connectionString: databaseUrl });
   await db.connect();
@@ -80,8 +87,17 @@ module.exports = async function globalSetup() {
     return id;
   };
 
-  const userId = await mkUser(SEED.user.email, 'VTECH Engineering Works', '33AAGCV4521K1ZT');
-  const otherId = await mkUser(SEED.other.email, 'Other Traders', '33AACCO1234M1ZR');
+  // EVERY GSTIN BELOW CARRIES A CORRECT CHECK DIGIT, and must keep doing so.
+  // validateGstin() in client/js/utilities/utils.js runs the real mod-36
+  // algorithm over the first 14 characters, and the voucher screen refuses to
+  // enable Save while a party GSTIN fails it. The original seed used
+  // placeholder values (…A1Z5, …M1ZR, …K1ZT) whose check digits were simply
+  // wrong, so no voucher could be saved anywhere in this harness - the three
+  // advance-receipt save specs failed on a GSTIN error that had nothing to do
+  // with what they were testing. If a GSTIN here is ever changed, recompute
+  // the last character; do not invent one.
+  const userId = await mkUser(SEED.user.email, 'VTECH Engineering Works', '33AAGCV4521K1ZB');
+  const otherId = await mkUser(SEED.other.email, 'Other Traders', '33AACCO1234M1ZM');
 
   const mkQuote = async (owner, q, status) => {
     const { rows } = await db.query(
@@ -89,7 +105,7 @@ module.exports = async function globalSetup() {
          (user_id, document_number, document_date, customer_name, gst_number, phone,
           address, state, district, supply_type, taxable_amount, gst_percentage,
           gst_amount, cgst, sgst, total_amount, advance_amount, status)
-       VALUES ($1,$2,'2026-10-20','Anand Caterers','33AAAAA0000A1Z5','9876500000',
+       VALUES ($1,$2,'2026-10-20','Anand Caterers','33AAAAA0000A1Z9','9876500000',
                '5 Mill Road','Tamil Nadu','Coimbatore','intrastate',
                $3,18,$4,$5,$6,$7,$8,$9)
        RETURNING id`,
@@ -105,13 +121,16 @@ module.exports = async function globalSetup() {
 
   // The two lines the Products grid must render, out of sort_order on purpose
   // so a spec can prove the table sorts rather than trusting insert order.
-  const line = (quote, o) => db.query(
+  // user_id is carried on the line as well as the header: the tenant
+  // migration made it NOT NULL on every child table, and seeding without
+  // it failed the whole globalSetup rather than the spec that needed it.
+  const line = (quote, o, owner = userId) => db.query(
     `INSERT INTO proforma_invoice_items
-       (proforma_invoice_id, product_name, hsn_code, unit, quantity, rate,
+       (user_id, proforma_invoice_id, product_name, hsn_code, unit, quantity, rate,
         discount_percentage, gst_percentage, gst_treatment, taxable_value,
         gst_amount, cgst, sgst, total_amount, sort_order)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,18,'taxable',$8,$9,$10,$11,$12,$13)`,
-    [quote, o.name, o.hsn, o.unit, o.qty, o.rate, o.discount,
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,18,'taxable',$9,$10,$11,$12,$13,$14)`,
+    [owner, quote, o.name, o.hsn, o.unit, o.qty, o.rate, o.discount,
      o.taxable, o.gst, o.gst / 2, o.gst / 2, o.total, o.sort]);
 
   await line(quoteId, { name: 'Mixer Grinder', hsn: '8509', unit: 'PCS', qty: 1, rate: 1200,

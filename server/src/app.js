@@ -143,9 +143,18 @@ app.use((req, res, next) =>
 // "Request failed (429)" instead of being told to wait. The RateLimit-*
 // / Retry-After headers (standardHeaders) are what the browser reads to
 // say HOW long.
+// The ceiling is overridable by env, exactly as the Gemini scan limiter in
+// services/scanUpload.js is, and for the same reason: a figure tuned for one
+// person clicking around is wrong for a machine. 600 in 15 minutes is ample
+// for any human session and is what production runs; the browser end-to-end
+// suite makes several hundred calls a minute against a server it starts
+// itself, and was tripping this limit partway through - after which every
+// page it opened got a 429 and failed for a reason that had nothing to do
+// with what was being tested. The DEFAULT IS UNCHANGED, so production
+// behaviour is identical unless the variable is deliberately set.
 app.use('/api', rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 600,
+  max: parseInt(process.env.API_RATE_LIMIT) || 600,
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: { message: 'Too many requests — please wait a moment and try again.', code: 'rate_limited' } }
