@@ -627,6 +627,19 @@ function returnAdjustmentLines(inv) {
   return out;
 }
 
+// What the customer handed over, as one figure. Read from the same rows the
+// exchange block prints, so the two can never disagree.
+//
+// It is NOT a tax figure and is deliberately kept away from the taxable
+// value and the Grand Total: under record_only the supply is still valued at
+// the full amount (Rule 27, consideration not wholly in money). This is only
+// what the customer still has to pay with money.
+function returnAdjustmentTotal(inv) {
+  const rows = (inv && Array.isArray(inv.return_adjustments)) ? inv.return_adjustments : [];
+  const total = rows.reduce((s, r) => s + (Number(r && r.return_value) || 0), 0);
+  return Math.round((total + Number.EPSILON) * 100) / 100;
+}
+
 function bankDetailLines(p) {
   if (!p) return [];
   return [
@@ -1052,7 +1065,13 @@ async function buildInvoicePDFDoc(inv) {
       QR_BLOCK_H,                                         // left, alongside
       5 + (1 + taxLines.length) * 4.6                     // right
     ) + 4;
-    const ROW_C_H = 9;                                    // Bill Amount | Grand Total
+    // What the customer actually hands over, when a machine was taken in
+    // part exchange. Printed UNDER the Grand Total, never instead of it, so
+    // the row has to grow to make space for the two lines.
+    const exchangeTotal = returnAdjustmentTotal(inv);
+    const showExchangePayable = exchangeTotal > 0 && !fx;
+    const exchangePayable = Math.max(0, (+inv.total_amount || 0) - exchangeTotal);
+    const ROW_C_H = 9 + (showExchangePayable ? 10 : 0);   // Bill Amount | Grand Total
     // A schedule of terms is a table and needs its own room; prose is wrapped
     // lines. Whichever this profile carries, the signature must still fit.
     const termsTableH = termsPairs ? 6 + Math.ceil(termsPairs.length / 2) * 4.6 : 0;
@@ -1237,6 +1256,21 @@ async function buildInvoicePDFDoc(inv) {
     doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.setTextColor(...accent);
     doc.text('Grand Total', SPLIT + 2, ROW_C_Y + 6.4);
     doc.text(cellMoney(formatNum(inv.total_amount)), R - 2, ROW_C_Y + 6.4, { align: 'right' });
+
+    // ── What the customer pays, after the machine they handed over ──
+    //
+    // The Grand Total above is untouched: it is the value of the supply and
+    // the figure the GST was charged on. These two lines say what is left to
+    // pay in money, which is the number the customer is looking for and the
+    // one the bill did not previously carry.
+    if (showExchangePayable) {
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(150, 40, 40);
+      doc.text('Less: Old Machine Received', SPLIT + 2, ROW_C_Y + 12.2);
+      doc.text(cellMoney('-' + formatNum(exchangeTotal)), R - 2, ROW_C_Y + 12.2, { align: 'right' });
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(10); doc.setTextColor(...accent);
+      doc.text('Net Payable After Exchange', SPLIT + 2, ROW_C_Y + 17.4);
+      doc.text(cellMoney(formatNum(exchangePayable)), R - 2, ROW_C_Y + 17.4, { align: 'right' });
+    }
 
     // ── Row D left: terms and the GST notes ──
     let termsY = ROW_D_Y + 4;

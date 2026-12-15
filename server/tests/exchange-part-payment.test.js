@@ -64,10 +64,21 @@ test('XP3 THE money rule: the value is counted once, never twice', () => {
   assert.match(SVC, /belongsInLedger/,
     'the decision must be a named condition, not an inline accident');
   // And when it does not belong, the row is actively removed rather than
-  // merely not written.
-  const notBlock = SVC.slice(SVC.indexOf('if (!belongsInLedger)'));
-  assert.match(notBlock.slice(0, 500), /DELETE FROM payments/,
-    'switching to net_of_exchange must remove any row already written');
+  // merely not written. The DELETE now runs unconditionally BEFORE that
+  // decision - it both clears a stale row and makes the measurement in XP9b
+  // honest - so what is pinned here is that the branch returns without ever
+  // reaching the INSERT.
+  const del = SVC.indexOf('DELETE FROM payments');
+  const branch = SVC.indexOf('if (!belongsInLedger)');
+  const insert = SVC.indexOf('INSERT INTO payments');
+  assert.ok(del > 0 && del < branch,
+    'any existing row must be removed before the treatment is even considered');
+  assert.ok(branch < insert, 'and the refusal must come before the INSERT');
+  const notBlock = SVC.slice(branch, insert);
+  assert.match(notBlock, /exchangeApplied: 0/,
+    'the net_of_exchange branch must report that nothing was counted');
+  assert.doesNotMatch(notBlock, /INSERT INTO payments/,
+    'and must never fall through to writing a row');
 });
 
 test('XP4 removing the trade-in removes the payment', () => {
@@ -156,12 +167,38 @@ test('XP8 it moves the BALANCE and never the tax', () => {
     'it must not write the invoice header itself — recomputeAndApply owns that');
 });
 
-test('XP9 the recorded value and the payment are the same number', () => {
-  // The ledger must say exactly what the trade-in section recorded. A cap or
-  // a fudge here would make Paid disagree with the machine on the invoice.
+test('XP9 the ledger entry can never push an invoice past its own total', () => {
+  // This replaces an earlier rule that the payment always equalled the
+  // recorded value. It did not survive contact with a real invoice: one
+  // already marked fully paid in cash, with a 55,000 machine recorded
+  // against it, became 130,000 paid on a 75,000 bill.
+  //
+  // This row is written automatically, so it is the one that gives way. The
+  // machine's full value is NOT lost - it stays in invoice_return_adjustments
+  // and is what the invoice prints. Only what the ledger claims is capped,
+  // because the ledger may not claim money the invoice cannot owe.
   assert.match(SVC, /recorded = r2\(adjustments && adjustments\.recordedTotal\)/,
-    'the amount comes from the recorded total, unmodified');
-  assert.match(SVC, /\$4/, 'and is passed as the amount parameter');
+    'the recorded value is still read whole');
+  assert.match(SVC, /const room = r2\(Math\.max\(0, \(\+without\.total \|\| 0\) - \(\+without\.paid \|\| 0\)\)\)/,
+    'the room left on the invoice is total minus what is already paid');
+  assert.match(SVC, /const applied = r2\(Math\.min\(recorded, room\)\)/,
+    'and the entry takes the smaller of the machine and the room');
+  // The capped figure, not the recorded one, is what reaches the ledger.
+  assert.match(SVC, /type, applied, EXCHANGE_METHOD/,
+    'the INSERT must carry the applied figure, not the recorded one');
+  assert.match(SVC, /exchangeCapped: applied < recorded/,
+    'and the caller is told when the two differ');
+});
+
+test('XP9b the room is measured WITHOUT this row, or it would cap against itself', () => {
+  // The exchange row is deleted before the recompute that measures the room.
+  // Measuring with it still present would count the machine as money already
+  // received, leaving no room for the machine.
+  const del = SVC.indexOf('DELETE FROM payments');
+  const measure = SVC.indexOf('const without = await recomputeAndApply');
+  const insert = SVC.indexOf('INSERT INTO payments');
+  assert.ok(del > 0 && measure > del, 'the row must be removed before the room is measured');
+  assert.ok(measure < insert, 'and the room measured before the new row is written');
 });
 
 test('XP10 record_only is still the default, so this is the normal path', () => {
@@ -268,4 +305,49 @@ test('XP18 the cache keys moved with both changed scripts', () => {
   assert.match(html, /invoice-entry\.js\?v=50/, 'invoice-entry.js changed, so its key moved');
   const mirror = fs.readFileSync(path.resolve(SERVER_ROOT, 'public', 'invoice.html'), 'utf8');
   assert.strictEqual(html, mirror, 'the mirror cannot disagree with the page');
+});
+
+// ── The printed bill ─────────────────────────────────────────────────────
+
+const PDF_JS = fs.readFileSync(
+  path.resolve(SERVER_ROOT, '..', 'client', 'js', 'pages', 'invoice-pdf.js'), 'utf8');
+
+test('XP19 the invoice prints what the customer still has to pay', () => {
+  // The bill carried the machine in a note and then showed Grand Total
+  // 75,000 with nothing else, so the figure the customer actually hands
+  // over appeared nowhere on it.
+  assert.match(PDF_JS, /Less: Old Machine Received/,
+    'the bill must show the machine coming off');
+  assert.match(PDF_JS, /Net Payable After Exchange/,
+    'and what is left to pay');
+  assert.match(PDF_JS, /function returnAdjustmentTotal/,
+    'totalled from the same rows the exchange block prints');
+});
+
+test('XP20 the printed Grand Total and taxable value are untouched', () => {
+  // The lines are drawn UNDER the Grand Total, never instead of it. The
+  // Grand Total is the value of the supply and the base the GST was charged
+  // on; a bill that reduced it would be a wrong tax invoice.
+  assert.match(PDF_JS, /doc\.text\(cellMoney\(formatNum\(inv\.total_amount\)\), R - 2, ROW_C_Y \+ 6\.4/,
+    'Grand Total must still print inv.total_amount');
+  assert.match(PDF_JS, /exchangePayable = Math\.max\(0, \(\+inv\.total_amount \|\| 0\) - exchangeTotal\)/,
+    'the payable figure is derived, and never written back');
+  assert.doesNotMatch(PDF_JS, /inv\.total_amount\s*-=/, 'nothing may reduce the printed total');
+  assert.doesNotMatch(PDF_JS, /inv\.taxable_amount\s*=/, 'nor the printed taxable value');
+});
+
+test('XP21 the row grows to fit the two lines rather than overlapping', () => {
+  // ROW_C_H was a fixed 9mm. Drawing two more lines into it without making
+  // room would print them over the terms block below.
+  assert.match(PDF_JS, /const ROW_C_H = 9 \+ \(showExchangePayable \? 10 : 0\)/,
+    'the row must reserve the space it draws into');
+});
+
+test('XP22 the lines appear only when a machine was actually taken', () => {
+  assert.match(PDF_JS, /showExchangePayable = exchangeTotal > 0/,
+    'no trade-in, no rows');
+  // Suppressed on a foreign-currency invoice, which already prints two
+  // totals of its own and has no room for a third story.
+  assert.match(PDF_JS, /showExchangePayable = exchangeTotal > 0 && !fx/,
+    'and not on an invoice billed abroad');
 });

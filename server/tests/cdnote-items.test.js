@@ -336,8 +336,8 @@ test('W5 Sales Return and the other PDF modules are untouched', () => {
   // here.
   const invPdfSrc = fs.readFileSync(path.join(ROOT, 'client', 'js', 'pages', 'invoice-pdf.js'), 'utf8');
   const invPdf = require('crypto').createHash('sha256').update(invPdfSrc.replace(/\r\n/g, '\n')).digest('hex');
-  assert.strictEqual(invPdf, '3d13e1a9e61c45658ffda4c114f7f6db69e544483df0a09076accb5ab8ca2dfc',
-    'invoice-pdf.js is not the approved revision (export invoices in a foreign currency)');
+  assert.strictEqual(invPdf, 'fc3894fabc5a9db7d72c397d65c36d6ec27fd08f5fdc53694083e860bb05500d',
+    'invoice-pdf.js is not the approved revision (foreign-currency exports, plus the net payable after a machine taken in part exchange)');
 
   // The Purchase Order PDF was redesigned under its own approved change, so
   // it is pinned by content rather than by "not modified": this still fails

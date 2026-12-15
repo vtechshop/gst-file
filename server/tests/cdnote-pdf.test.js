@@ -341,8 +341,8 @@ test('C14 no other PDF module was modified', async () => {
   // here.
   const invPdf = require('crypto').createHash('sha256')
     .update(rd('client', 'js', 'pages', 'invoice-pdf.js').replace(/\r\n/g, '\n')).digest('hex');
-  assert.strictEqual(invPdf, '3d13e1a9e61c45658ffda4c114f7f6db69e544483df0a09076accb5ab8ca2dfc',
-    'invoice-pdf.js is not the approved revision (export invoices in a foreign currency)');
+  assert.strictEqual(invPdf, 'fc3894fabc5a9db7d72c397d65c36d6ec27fd08f5fdc53694083e860bb05500d',
+    'invoice-pdf.js is not the approved revision (foreign-currency exports, plus the net payable after a machine taken in part exchange)');
 
   // Line endings differ between checkouts; the content does not.
   const po = require('crypto').createHash('sha256')

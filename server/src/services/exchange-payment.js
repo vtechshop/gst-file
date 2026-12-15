@@ -51,15 +51,23 @@ const EXCHANGE_SEQ = -1;
 const EXCHANGE_METHOD = 'other';
 const EXCHANGE_REF = 'EXCHANGE';
 
-function noteFor(machines, total) {
+function noteFor(machines, total, applied) {
   const names = (machines || [])
     .map(m => String((m && m.machine_name) || '').trim())
     .filter(Boolean);
   const listed = names.length ? names.join(', ') : 'old machine';
-  return 'Old machine received in part exchange: ' + listed
+  const took = r2(applied == null ? total : applied);
+  let note = 'Old machine received in part exchange: ' + listed
     + '. Value ' + r2(total).toFixed(2)
     + ' recorded as consideration received. GST is charged on the full value '
     + 'of the new machine (Rule 27, CGST Rules).';
+  // When the cap bit, the row says so rather than quietly showing a figure
+  // that does not match the machine printed on the invoice.
+  if (took < r2(total)) {
+    note += ' Only ' + took.toFixed(2) + ' was outstanding on this invoice, '
+      + 'so that is what this entry carries; check the other payments recorded against it.';
+  }
+  return note;
 }
 
 // Brings the exchange row into line with what the invoice now says, and
@@ -85,16 +93,48 @@ async function syncExchangePayment(client, opts) {
   // this is the only place it is counted at all.
   const belongsInLedger = treatment === rules.TREATMENTS.RECORD_ONLY && recorded > 0;
 
+  // The exchange row is removed FIRST, every time, before anything is
+  // decided. Two things fall out of that, and the second is the reason:
+  //
+  //   it covers the trade-in being removed from an invoice that had one,
+  //   and the treatment being switched - either way the row must not
+  //   survive; and
+  //
+  //   what recomputeAndApply then reports is the invoice WITHOUT this
+  //   row: real money, from cash, UPI and cheques that cleared. That is
+  //   the figure the machine has to fit inside.
+  await client.query(
+    `DELETE FROM payments
+       WHERE user_id = $1 AND invoice_id = $2 AND invoice_type = $3
+         AND client_token = $2 AND client_seq = $4`,
+    [userId, invoiceId, type, EXCHANGE_SEQ]
+  );
+  const without = await recomputeAndApply(client, userId, type, invoiceId);
   if (!belongsInLedger) {
-    // Covers the trade-in being removed from an invoice that had one, and
-    // the treatment being switched. Either way the row must not survive.
-    await client.query(
-      `DELETE FROM payments
-         WHERE user_id = $1 AND invoice_id = $2 AND invoice_type = $3
-           AND client_token = $2 AND client_seq = $4`,
-      [userId, invoiceId, type, EXCHANGE_SEQ]
-    );
-    return recomputeAndApply(client, userId, type, invoiceId);
+    return Object.assign({}, without, { exchangeRecorded: recorded, exchangeApplied: 0, exchangeCapped: false });
+  }
+
+  // ── The machine may only fill what is left of the bill ──
+  //
+  // An invoice already marked fully paid in cash, which then has a 55,000
+  // machine recorded against it, must NOT become 130,000 paid. This row is
+  // written automatically, so it is the one that has to give way: it takes
+  // the outstanding amount and no more.
+  //
+  // The machine's full value is never lost by this - it stays in
+  // invoice_return_adjustments, which is the record of what was handed
+  // over, and it is what the invoice prints. Only what the LEDGER counts is
+  // capped, because the ledger may not claim money the invoice cannot owe.
+  //
+  // When the cap bites it almost always means the cash figure is wrong: the
+  // customer did not hand over the whole bill in cash, they handed over a
+  // machine and the rest. exchangeCapped says so to the caller.
+  const room = r2(Math.max(0, (+without.total || 0) - (+without.paid || 0)));
+  const applied = r2(Math.min(recorded, room));
+  if (applied <= 0) {
+    return Object.assign({}, without, {
+      exchangeRecorded: recorded, exchangeApplied: 0, exchangeCapped: true
+    });
   }
 
   const { rows: machines } = await client.query(
@@ -114,11 +154,16 @@ async function syncExchangePayment(client, opts) {
      DO UPDATE SET amount = EXCLUDED.amount,
                    payment_date = EXCLUDED.payment_date,
                    note = EXCLUDED.note`,
-    [userId, invoiceId, type, recorded, EXCHANGE_METHOD, o.invoiceDate || null,
-      EXCHANGE_REF, noteFor(machines, recorded), EXCHANGE_SEQ, o.createdBy || null]
+    [userId, invoiceId, type, applied, EXCHANGE_METHOD, o.invoiceDate || null,
+      EXCHANGE_REF, noteFor(machines, recorded, applied), EXCHANGE_SEQ, o.createdBy || null]
   );
 
-  return recomputeAndApply(client, userId, type, invoiceId);
+  const after = await recomputeAndApply(client, userId, type, invoiceId);
+  return Object.assign({}, after, {
+    exchangeRecorded: recorded,
+    exchangeApplied: applied,
+    exchangeCapped: applied < recorded
+  });
 }
 
 module.exports = {
