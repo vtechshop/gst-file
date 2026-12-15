@@ -29,7 +29,7 @@
 //   it is an invoice that silently understates tax.
 // =============================================
 
-const rules = require('../../../shared/return-adjustment-rules');
+const rules = require('../../shared/return-adjustment-rules');
 
 function bad(message, status = 400, code) {
   const e = new Error(message);
