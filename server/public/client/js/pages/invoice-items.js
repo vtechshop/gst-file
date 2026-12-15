@@ -372,6 +372,14 @@ function renderItemsSectionShell(containerId) {
     <button type="button" class="btn btn-secondary btn-sm mb-20" onclick="addItemRow()"><i class="fas fa-plus"></i> Add Row</button>
 
     <div class="calc-box mb-20">
+      <!-- Shown ONLY when a machine taken in exchange actually reduced the
+           taxable value, which under the production default never happens.
+           It sits above the Subtotal because the Subtotal already has the
+           credit taken off: the lines carry it, not the header. -->
+      <div class="calc-row" id="itemsExchangeRow" style="display:none;">
+        <span class="label" id="itemsExchangeLabel">Less: Machine Received in Exchange</span>
+        <span class="value"><input type="text" id="itemsExchangeCredit" class="form-control calc-input-sm" readonly aria-label="Less: Machine Received in Exchange"></span>
+      </div>
       <div class="calc-row">
         <span class="label">Subtotal (Taxable Value)</span>
         <span class="value"><input type="text" id="itemsSubtotal" class="form-control calc-input-sm" readonly aria-label="Subtotal"></span>
@@ -1234,9 +1242,18 @@ function recalcItemRow(rowId) {
 function recalcItemRowLive(rowId) {
   const row = currentItems.find(r => r.rowId === rowId);
   if (!row) return;
-  row.taxable_value = lineTaxableValue(row.quantity, row.rate, row.discount_percentage);
-  applyLineTax(row);
-  updateRowComputedCells(row);
+  // An exchange credit is capped at the line it is offset against, so
+  // editing ANY line can change what another line may absorb. When one is
+  // in play every row is recomputed and every computed cell repainted -
+  // still without re-rendering the table, so focus and the in-progress
+  // keystroke survive exactly as before.
+  const alloc = returnAdjustmentAllocation();
+  if (Object.keys(alloc).length) {
+    currentItems.forEach((r, i) => { applyLineTaxWithAdjustment(r, i, alloc); updateRowComputedCells(r); });
+  } else {
+    applyLineTaxWithAdjustment(row, currentItems.indexOf(row), alloc);
+    updateRowComputedCells(row);
+  }
   computeInvoiceRollups();
   persistItemsDraft();
 }
@@ -1250,11 +1267,53 @@ function updateRowComputedCells(row) {
   if (totalCell) totalCell.textContent = invoiceCurrencySymbol() + formatNum(row.total_amount);
 }
 
+// ── Machine taken in part exchange: how much comes off each line ──────
+//
+// Returns a map of row index -> amount subtracted from that line's
+// taxable value, and {} whenever nothing is deducted - which is every
+// invoice under the production default.
+//
+// THE TREATMENT IS THE SERVER'S, NOT THIS PAGE'S. It arrives on
+// /api/auth/me and is cached by apiClient.js; the browser can only read
+// it. The server re-derives it on every save and refuses a header that
+// does not follow from the lines it stored, so painting the wrong figure
+// here produces a rejected save, never a wrong invoice.
+function returnAdjustmentAllocation() {
+  if (typeof allocateAdjustments !== 'function') return {};
+  if (typeof collectReturnAdjustments !== 'function') return {};
+  const treatment = globalThis.GST_RETURN_ADJUSTMENT_TREATMENT === 'net_of_exchange'
+    ? 'net_of_exchange' : 'record_only';
+  if (treatment !== 'net_of_exchange') return {};
+  let adj = [];
+  try { adj = collectReturnAdjustments() || []; } catch { return {}; }
+  if (!adj.length) return {};
+  const lines = currentItems.map((r, i) => ({
+    key: String(i),
+    taxableAmount: lineTaxableValue(r.quantity, r.rate, r.discount_percentage)
+  }));
+  const alloc = allocateAdjustments(
+    lines,
+    adj.map(a => ({ offsetKey: String(a.line_index), return_value: a.return_value })),
+    treatment
+  );
+  return alloc.byKey || {};
+}
+
+// One line's taxable value after any exchange credit offset against it.
+// The deduction lands HERE, on the line, because the GSTR-1 export
+// re-derives this column and the HSN summary aggregates it - a header-only
+// deduction would be discarded by the first and invisible to the second.
+function applyLineTaxWithAdjustment(row, index, alloc) {
+  row.taxable_value = lineTaxableValue(row.quantity, row.rate, row.discount_percentage);
+  const credit = round2((alloc && alloc[String(index)]) || 0);
+  row.return_adjustment_applied = credit;
+  if (credit > 0) row.taxable_value = round2(Math.max(0, row.taxable_value - credit));
+  applyLineTax(row);
+}
+
 function recalcAllRows() {
-  currentItems.forEach(row => {
-    row.taxable_value = lineTaxableValue(row.quantity, row.rate, row.discount_percentage);
-    applyLineTax(row);
-  });
+  const alloc = returnAdjustmentAllocation();
+  currentItems.forEach((row, i) => applyLineTaxWithAdjustment(row, i, alloc));
   renderItemsTable();
   computeInvoiceRollups();
   persistItemsDraft();
@@ -1343,6 +1402,20 @@ function computeInvoiceRollups() {
   const transportTax = { rate: figures.transportRate };
 
   const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+  // What the lines actually had deducted. Summed from the rows rather
+  // than from the entered return values, so the figure shown is the one
+  // that reached the tax base - they differ whenever a credit was capped
+  // at the machine it was offset against.
+  const exchangeCredit = round2(currentItems.reduce((s, r) => s + (+r.return_adjustment_applied || 0), 0));
+  const exchangeRow = document.getElementById('itemsExchangeRow');
+  // `.style` is guarded because this function is also run headless by the
+  // export-currency tests against a stubbed document, where an element
+  // may have no style object. The totals must compute there regardless.
+  if (exchangeRow && exchangeRow.style) {
+    exchangeRow.style.display = exchangeCredit > 0 ? '' : 'none';
+  }
+  set('itemsExchangeCredit', '-' + formatNum(exchangeCredit));
+
   set('itemsSubtotal', formatNum(taxable));
   set('itemsGstAmt', formatNum(gstAmt));
   set('itemsRoundOff', (roundOff >= 0 ? '+' : '') + formatNum(roundOff));

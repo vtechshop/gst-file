@@ -195,12 +195,22 @@ test('RA5c no request field can turn the deduction on', () => {
     'the route must not read the flag itself; one decision point only');
 });
 
-test('RA5d the server refuses to save rather than half-apply an unbuilt treatment', () => {
-  // Setting the flags does not quietly start deducting: the totals, HSN
-  // summary and GSTR-1 export all still bill the full value, so the save
-  // is refused loudly instead.
-  assert.match(SERVICE, /return_adjustment_treatment_not_implemented/);
-  assert.match(SERVICE, /treatment !== rules\.TREATMENTS\.RECORD_ONLY/);
+test('RA5d the server refuses to save rather than half-apply the treatment', () => {
+  // The net path is now BUILT end to end, so the old "not implemented"
+  // refusal is gone and the guarantee is stronger: the server derives the
+  // deduction itself and refuses any invoice whose stored lines or header
+  // do not follow from it. See invoice-return-adjustment-net.test.js.
+  assert.doesNotMatch(SERVICE, /return_adjustment_treatment_not_implemented/,
+    'the unbuilt-treatment refusal should be gone now the path exists');
+  assert.match(SERVICE, /allocateAdjustments/,
+    'the server must derive the deduction from the rows it stored');
+  assert.match(ROUTE, /return_adjustment_line_mismatch/,
+    'and refuse a line that did not actually have the credit taken off');
+  assert.match(ROUTE, /return_adjustment_total_mismatch/,
+    'and refuse a header that does not follow from the lines');
+  // Still off by default, which is what makes all of the above moot in
+  // production until a CA says otherwise.
+  assert.equal(rules.activeTreatment({}), rules.TREATMENTS.RECORD_ONLY);
 });
 
 // ── 5. Over-value is refused ─────────────────────────────────────────
@@ -468,14 +478,33 @@ test('RA14 the page loads the shared rules and offers the section', () => {
   assert.match(PAGE, /does not reduce GST/i);
 });
 
-test('RA15 the rules module is the only place the treatment is decided', () => {
+test('RA15 the rules module is the only place the treatment is DECIDED', () => {
   const RULES = rd('shared', 'return-adjustment-rules.js');
   assert.match(RULES, /Rule 27/, 'the reason must be written down where the switch is');
-  // Nothing else may define its own notion of the treatment.
-  for (const f of [ENTRY, ITEMS, PDF, ROUTE]) {
-    assert.doesNotMatch(f, /net_of_exchange/,
-      'only shared/return-adjustment-rules.js and the service may name the treatment');
+
+  // The decision is one function, reading an environment, in one file.
+  // Other files may ASK it (auth.js discloses the answer to the browser,
+  // invoice-items.js reads what was disclosed) but none may compute it.
+  // What is forbidden is a second definition of when the deduction is on.
+  const MAY_NOT_DECIDE = [
+    ['invoice-entry.js', ENTRY], ['invoice-items.js', ITEMS],
+    ['invoice-pdf.js', PDF], ['invoices.js', ROUTE]
+  ];
+  for (const [name, f] of MAY_NOT_DECIDE) {
+    assert.doesNotMatch(f, /GST_RETURN_ADJUSTMENT_CA_APPROVED/,
+      name + ' must not read the approval flag - only the rules module may');
+    assert.doesNotMatch(f, /function\s+activeTreatment/,
+      name + ' must not define its own activeTreatment');
   }
+
+  // Exactly one definition of activeTreatment exists in the shared module.
+  assert.equal((RULES.match(/function activeTreatment/g) || []).length, 1);
+
+  // The service and auth.js both call it rather than reimplementing it.
+  assert.match(SERVICE, /rules\.activeTreatment\(/);
+  assert.match(rd('server', 'src', 'routes', 'auth.js'),
+    /returnAdjustmentRules\.activeTreatment\(process\.env\)/,
+    'auth.js must ASK the rules module, not decide for itself');
 });
 
 // ── 10. E-way bills untouched ────────────────────────────────────────

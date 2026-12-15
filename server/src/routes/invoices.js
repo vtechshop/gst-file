@@ -677,12 +677,75 @@ router.post('/:type/save-with-items', asyncRoute(async (req, res) => {
     // reason the warranty register is: the rows address a line by
     // position, and invoice_items.id is new after every save.
     //
-    // Records only. Every total above this line was computed without any
-    // knowledge of a trade-in and is left exactly as it was — the trade-in
-    // does not reduce the taxable value. See
-    // shared/return-adjustment-rules.js for why.
+    // Under record_only — the production default — every total above this
+    // line was computed without any knowledge of a trade-in and is left
+    // exactly as it was. Under net_of_exchange the deduction has already
+    // been applied to the LINES, and the block below checks that the
+    // header the browser sent actually follows from them.
     const returnAdjustments = await syncReturnAdjustmentsForInvoice(
       client, req.userId, type, invoiceId, req.body, savedItems, process.env);
+
+    // ── The header must follow from the lines ──
+    //
+    // The browser computes the header totals and this route stores them.
+    // That is long-standing behaviour and is not changed here, but a
+    // deduction is exactly the place where a wrong header is a wrong tax
+    // return, so when one has been applied the arithmetic is checked
+    // against the rows that were actually stored.
+    //
+    // taxable_amount is the sum of the stored lines plus the transport
+    // charge. The lines already carry the deduction, so no term for it
+    // appears here: if the browser deducted twice, or deducted without
+    // reducing a line, or sent the pre-deduction header, the sums part
+    // company and the invoice is refused rather than filed.
+    if (returnAdjustments && returnAdjustments.appliedTotal > 0) {
+      const r2v = n => Math.round(((Number(n) || 0) + Number.EPSILON) * 100) / 100;
+      const byKey = returnAdjustments.byKey || {};
+
+      // ── Did the credit actually come off the line? ──
+      //
+      // Without this the browser could send full-price lines while the
+      // server wrote applied_adjustment > 0, and the header check below
+      // would still pass because header and lines would agree with each
+      // other - both at the undeducted figure. The invoice would then
+      // claim a deduction it never made, and GSTR-1 would bill the full
+      // value. So the base is re-derived here from quantity, rate and
+      // discount, which are the line's own stored fields, exactly as
+      // lineTaxableValue() does it, and the credit subtracted.
+      (savedItems || []).forEach((it, idx) => {
+        const credit = r2v(byKey[String(idx)] || 0);
+        if (credit <= 0) return;
+        const gross = (+it.quantity || 0) * (+it.rate || 0);
+        const base = r2v(gross * (1 - (+it.discount_percentage || 0) / 100));
+        const want = r2v(Math.max(0, base - credit));
+        const got = r2v(it.taxable_value);
+        if (Math.abs(want - got) > 0.01) {
+          const e = new Error(
+            'A machine taken in exchange was credited against line ' + (idx + 1)
+            + ', but that line still bills ' + got.toFixed(2) + ' where it should bill '
+            + want.toFixed(2) + ' (' + base.toFixed(2) + ' less ' + credit.toFixed(2)
+            + '). Nothing was saved.');
+          e.status = 400; e.expose = true; e.code = 'return_adjustment_line_mismatch';
+          throw e;
+        }
+      });
+
+      const lineSum = r2v((savedItems || []).reduce((s, it) => s + (+it.taxable_value || 0), 0));
+      const transport = r2v(header.transport_charge);
+      const expected = r2v(lineSum + transport);
+      const sent = r2v(header.taxable_amount);
+      // One paisa of slack, and no more: the browser and this route round
+      // the same figures the same way, so anything larger is a real
+      // disagreement rather than a rounding artefact.
+      if (Math.abs(expected - sent) > 0.01) {
+        const e = new Error(
+          'This invoice records a machine taken in exchange, and its taxable value does not match '
+          + 'its own lines: the lines total ' + expected.toFixed(2) + ' but the invoice claims '
+          + sent.toFixed(2) + '. Nothing was saved. Reload the invoice and enter it again.');
+        e.status = 400; e.expose = true; e.code = 'return_adjustment_total_mismatch';
+        throw e;
+      }
+    }
 
     await client.query('COMMIT');
     res.json({ invoiceId, invoiceNumber, warranty, serials, returnAdjustments });

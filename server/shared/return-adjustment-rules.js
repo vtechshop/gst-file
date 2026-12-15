@@ -158,6 +158,107 @@
     return r2((lines || []).reduce((sum, l) => sum + r2(l && l.return_value), 0));
   }
 
+  // ── THE CALCULATION BASIS. READ THIS BEFORE CHANGING ANY FIGURE. ─────
+  //
+  // The owner's worked example reads "New machine: 10 Inch Chapathi Press
+  // Machine - Rs 75,000 including 18% GST", then deducts Rs 55,000 to
+  // reach a taxable value of Rs 20,000, GST Rs 3,600 and a payable of
+  // Rs 23,600. Those two statements cannot both hold. The arithmetic shown
+  // is EXCLUSIVE: it treats 75,000 as the taxable value. Read as
+  // INCLUSIVE the same invoice gives
+  //
+  //     taxable before  75,000 / 1.18        = 63,559.32
+  //     less exchange                          55,000.00
+  //     taxable                                 8,559.32
+  //     GST at 18%                              1,540.68
+  //     payable                                10,100.00
+  //
+  // a difference of Rs 13,500 in tax on one machine. BASIS is therefore a
+  // named constant rather than an assumption buried in a formula, and the
+  // tests cover both. The application stores a line's rate EXCLUSIVE of
+  // tax in invoice_items.taxable_value, every other feature in this
+  // codebase computes GST on top of it, and the example's own arithmetic
+  // agrees - so EXCLUSIVE is what is implemented.
+  //
+  // FOR THE CA: the question to confirm is not only whether the deduction
+  // is allowed at all (Rule 27 of the CGST Rules - consideration not
+  // wholly in money - says the supply is valued at open market value, so
+  // our reading is that it is NOT), but also, if it is allowed, whether
+  // the figure the customer is credited is inclusive or exclusive of tax.
+  const BASIS = { EXCLUSIVE: 'exclusive', INCLUSIVE: 'inclusive' };
+  const DEFAULT_BASIS = BASIS.EXCLUSIVE;
+
+  // The taxable value a gross, tax-inclusive figure corresponds to.
+  // Not used by the live path; it exists so the inclusive reading can be
+  // tested and quoted to the CA without anyone re-deriving it by hand.
+  function taxableFromInclusive(gross, gstRate) {
+    const g = r2(gross);
+    const rate = Number(gstRate) || 0;
+    return r2(g / (1 + rate / 100));
+  }
+
+  // ── Allocating the returns across the invoice's lines ────────────────
+  //
+  // HEADER-LEVEL DEDUCTION IS NOT AN OPTION. Two things in this codebase
+  // read the LINE, not the header: the GSTR-1 export re-derives
+  // invoice_items.taxable_value and re-splits the tax from it, and the HSN
+  // summary aggregates the same column. A deduction applied only to the
+  // header would be silently discarded by the first and invisible to the
+  // second, so the return would bill the full value while the customer
+  // paid the net - the precise failure this feature must not have.
+  //
+  // Each captured return names the line it is offset against, so a return
+  // is subtracted from THAT line's taxable value and from no other. That
+  // is also what makes mixed GST rates correct without a special case:
+  // the line keeps its own rate, and a return offset against an 18% line
+  // can never relieve tax at 28%.
+  //
+  // `lines`       [{ key, taxableAmount }]  the invoice's items
+  // `adjustments` [{ offsetKey, return_value }]
+  //
+  // Returns { byKey, appliedTotal, recordedTotal, unapplied } where byKey
+  // maps a line key to the amount subtracted from it. Under RECORD_ONLY
+  // every applied amount is 0 and `unapplied` is the whole recorded sum -
+  // recorded and printed, deducted from nothing.
+  function allocateAdjustments(lines, adjustments, treatment) {
+    const mode = treatment || DEFAULT_TREATMENT;
+    const rows = Array.isArray(lines) ? lines : [];
+    const adj = Array.isArray(adjustments) ? adjustments : [];
+
+    const remaining = new Map();
+    for (const l of rows) remaining.set(String(l.key), r2(l.taxableAmount));
+
+    const byKey = {};
+    let appliedTotal = 0;
+    const recordedTotal = adjustmentTotal(adj.map(a => ({ return_value: a.return_value })));
+
+    if (mode === TREATMENTS.NET_OF_EXCHANGE) {
+      for (const a of adj) {
+        const key = String(a && a.offsetKey == null ? '' : a.offsetKey);
+        if (!remaining.has(key)) continue;          // offset against nothing: recorded only
+        const want = r2(a.return_value);
+        const left = r2(remaining.get(key));
+        // Never below zero. The ceiling is also a CHECK constraint in the
+        // database (applied_adjustment <= return_value) and is enforced
+        // again at entry, so three independent places refuse an over-credit.
+        const give = r2(Math.max(0, Math.min(want, left)));
+        if (give <= 0) continue;
+        remaining.set(key, r2(left - give));
+        byKey[key] = r2((byKey[key] || 0) + give);
+        appliedTotal = r2(appliedTotal + give);
+      }
+    }
+
+    return {
+      treatment: mode,
+      byKey,
+      appliedTotal,
+      recordedTotal,
+      unapplied: r2(recordedTotal - appliedTotal),
+      basis: DEFAULT_BASIS
+    };
+  }
+
   // ── What the invoice actually charges ────────────────────────────────
   //
   // calcGST is passed IN rather than reimplemented. The app has exactly one
@@ -220,15 +321,27 @@
       : 'Defective machine received (recorded, not deducted from taxable value)';
   }
 
+  // The label the totals column uses for the deducted line. Only ever
+  // shown when something was actually deducted; under RECORD_ONLY the
+  // return appears in its own block, never in the totals.
+  function deductionLabel() {
+    return 'Less: Machine Received in Exchange';
+  }
+
   return {
     TREATMENTS,
     DEFAULT_TREATMENT,
     CONDITIONS,
+    BASIS,
+    DEFAULT_BASIS,
     activeTreatment,
     deductionIsApproved,
     validateReturnLine,
     adjustmentTotal,
+    allocateAdjustments,
+    taxableFromInclusive,
     figuresFor,
-    adjustmentLabel
+    adjustmentLabel,
+    deductionLabel
   };
 });

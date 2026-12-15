@@ -119,20 +119,28 @@ async function syncReturnAdjustmentsForInvoice(client, userId, type, invoiceId, 
     return { count: 0, recordedTotal: 0, appliedTotal: 0, treatment: rules.DEFAULT_TREATMENT };
   }
 
+  // THE TREATMENT IS DECIDED HERE AND NOWHERE ELSE, from the server's own
+  // environment. It is never read from the payload, a query parameter, a
+  // header or a user setting: a value the browser can send is a value the
+  // browser can send in production. Default is record_only, and
+  // net_of_exchange needs BOTH environment flags, one of which is a claim
+  // that a CA's written confirmation exists.
   const treatment = rules.activeTreatment(env || process.env);
 
-  // See the header note. An approved-but-unbuilt treatment fails loudly
-  // rather than writing an invoice whose totals disagree with its lines.
-  if (treatment !== rules.TREATMENTS.RECORD_ONLY) {
-    throw bad(
-      'The net-of-exchange GST treatment is configured but is not implemented end to end: ' +
-      'the invoice totals, HSN summary and GSTR-1 export still bill the full value. ' +
-      'Unset GST_RETURN_ADJUSTMENT_TREATMENT, or complete that path, before saving.',
-      500, 'return_adjustment_treatment_not_implemented'
-    );
-  }
+  // What each line may have subtracted from it, computed from the rows
+  // the server just stored - not from any figure the browser sent. Under
+  // record_only every allocation is zero.
+  const allocation = rules.allocateAdjustments(
+    (savedItems || []).map((it, idx) => ({ key: String(idx), taxableAmount: r2(it.taxable_value) })),
+    adjustments.map(a => ({ offsetKey: String(a && a.line_index), return_value: a && a.return_value })),
+    treatment
+  );
+  // Spent per line as the loop walks the adjustments, so two returns
+  // offset against one machine cannot together exceed it.
+  const spent = new Map();
 
   let recordedTotal = 0;
+  let appliedTotal = 0;
   for (let i = 0; i < adjustments.length; i++) {
     const a = adjustments[i] || {};
     const line = lineAt(savedItems, a.line_index);
@@ -148,10 +156,25 @@ async function syncReturnAdjustmentsForInvoice(client, userId, type, invoiceId, 
       throw bad(`Returned machine ${i + 1}: ${verdict.message}`, 400, 'return_adjustment_invalid');
     }
 
-    // record_only, so nothing is deducted. Written explicitly rather than
-    // defaulted: the column means "what the tax base was reduced by", and
-    // a reader should see that this route sets it to zero on purpose.
-    const applied = 0;
+    // What this row actually relieves from the tax base. Zero under
+    // record_only - the column means "what the tax base was reduced by",
+    // and the database CHECK
+    //   tax_treatment <> 'record_only' OR applied_adjustment = 0
+    // refuses the row outright if this were ever non-zero there.
+    //
+    // Under net_of_exchange it is capped twice: at the return's own value,
+    // and at whatever is left of the line it is offset against after any
+    // earlier return already took some. Derived here, on the server, from
+    // the stored line's taxable_value.
+    let applied = 0;
+    if (treatment === rules.TREATMENTS.NET_OF_EXCHANGE && line) {
+      const key = String(a.line_index);
+      const used = r2(spent.get(key) || 0);
+      const left = r2(r2(line.taxable_value) - used);
+      applied = r2(Math.max(0, Math.min(r2(a.return_value), left)));
+      spent.set(key, r2(used + applied));
+    }
+    appliedTotal = r2(appliedTotal + applied);
     recordedTotal = r2(recordedTotal + r2(a.return_value));
 
     await client.query(
@@ -174,17 +197,37 @@ async function syncReturnAdjustmentsForInvoice(client, userId, type, invoiceId, 
         r2(a.return_value),
         a.reason == null ? null : String(a.reason).trim() || null,
         a.remarks == null ? null : String(a.remarks).trim() || null,
-        rules.TREATMENTS.RECORD_ONLY,
+        // Stamped per row from the server's own decision, so an invoice
+        // already filed is never restated by a later change of setting -
+        // the same reason invoice_items carries its own gst_treatment.
+        treatment,
         applied
       ]
+    );
+  }
+
+  // Cross-check: the loop walks the adjustments one at a time, while
+  // allocateAdjustments() distributes them in one pass over the lines. The
+  // two derivations are independent, and the shared one is what the
+  // browser also uses to paint the totals. If they disagree the invoice
+  // would be stored with totals that no longer follow from its rows, so
+  // the save is abandoned rather than committed.
+  if (allocation.appliedTotal !== appliedTotal) {
+    throw bad(
+      'The trade-in deduction could not be verified: the per-row total (' + appliedTotal.toFixed(2) +
+      ') does not match the per-line allocation (' + allocation.appliedTotal.toFixed(2) + '). ' +
+      'Nothing was saved.',
+      500, 'return_adjustment_allocation_mismatch'
     );
   }
 
   return {
     count: adjustments.length,
     recordedTotal,
-    appliedTotal: 0,
-    treatment
+    appliedTotal,
+    treatment,
+    byKey: allocation.byKey,
+    basis: allocation.basis
   };
 }
 

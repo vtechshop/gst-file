@@ -238,7 +238,19 @@ class ApiClient {
       getSession: async () => {
         if (!getToken()) return { data: { session: null }, error: null };
         try {
-          const { user } = await apiFetch('/auth/me');
+          const { user, gst } = await apiFetch('/auth/me');
+          // The server's own GST treatment for a machine taken in part
+          // exchange, cached so the invoice screen can paint the totals
+          // the server is going to store. READ ONLY: nothing in the
+          // browser may set it, and the server re-derives it from its own
+          // environment on every save and refuses a header that does not
+          // follow from the stored lines. Absent (an older server) means
+          // the safe default.
+          try {
+            const t = gst && gst.return_adjustment_treatment;
+            globalThis.GST_RETURN_ADJUSTMENT_TREATMENT =
+              t === 'net_of_exchange' ? 'net_of_exchange' : 'record_only';
+          } catch { /* non-browser host */ }
           return { data: { session: { user } }, error: null };
         } catch (err) {
           // Only a genuine "the server rejected this token" (401/403)

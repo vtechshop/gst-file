@@ -13,6 +13,10 @@ const { loadAccount, describeAccess, employeeTableExists } = require('../middlew
 const { asyncRoute } = require('../middleware/errorHandler');
 const { isEmployeeId } = require('../utils/employeeId');
 const { userHasColumn, usersColumnsAmong } = require('../db/schema-probe');
+// Two levels, to server/shared - server/ is the application root on the
+// host and nothing above it exists at runtime. See
+// tests/require-paths-inside-app-root.test.js.
+const returnAdjustmentRules = require('../../shared/return-adjustment-rules');
 
 // The columns this file reads from `users` that only exist once
 // migration_employee_accounts.sql has run. Every statement below names
@@ -234,7 +238,14 @@ router.get('/me', requireAuth, loadAccount, asyncRoute(async (req, res) => {
     `SELECT ${['id', 'email', 'name'].concat(extra).join(', ')} FROM users WHERE id = $1`,
     [req.userId]);
   if (!rows[0]) return res.status(401).json({ error: { message: 'This account no longer exists.', code: 'auth_required' } });
-  res.json({ user: { ...publicUser(rows[0]), ...describeAccess(req) } });
+  // Which GST treatment the SERVER is applying to a machine taken in part
+  // exchange. Disclosed, never accepted: the browser needs it to paint the
+  // totals the server will store, and sending it the other way would let a
+  // client choose its own tax. The server derives it from its own
+  // environment on every save regardless of what arrives, and refuses a
+  // header that does not follow from the stored lines.
+  const gst = { return_adjustment_treatment: returnAdjustmentRules.activeTreatment(process.env) };
+  res.json({ user: { ...publicUser(rows[0]), ...describeAccess(req) }, gst });
 }));
 
 // Replacing a temporary password, and changing a password generally.
