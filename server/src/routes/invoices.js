@@ -27,6 +27,7 @@ const { validateTransportCharge, transportGstAmount, principalGstRate } = requir
 // Old machines taken in part exchange. Recorded against the invoice and its
 // lines; deliberately changes no total — see the service's header note.
 const { syncReturnAdjustmentsForInvoice } = require('../services/return-adjustments');
+const { syncExchangePayment } = require('../services/exchange-payment');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -747,8 +748,32 @@ router.post('/:type/save-with-items', asyncRoute(async (req, res) => {
       }
     }
 
+    // ── The old machine is money the customer has already given ──
+    //
+    // Under record_only the totals above are untouched and GST is charged on
+    // the full value, which is what Rule 27 requires. What the customer
+    // actually still owes is nevertheless smaller, by the value of the
+    // machine they handed over, so that value is written to the payments
+    // ledger as consideration received.
+    //
+    // This moves the BALANCE, never the tax. The invoice still declares its
+    // full taxable value and GST to the department; only Paid and Balance
+    // change, and they change through the same function every cash receipt
+    // goes through, so no second definition of "paid" is created.
+    //
+    // Under net_of_exchange it writes nothing: the value is already off the
+    // taxable amount there, and counting it again would give it away twice.
+    const exchange = await syncExchangePayment(client, {
+      userId: req.userId,
+      createdBy: req.userId,
+      type,
+      invoiceId,
+      invoiceDate: (header && header.invoice_date) || null,
+      returnAdjustments
+    });
+
     await client.query('COMMIT');
-    res.json({ invoiceId, invoiceNumber, warranty, serials, returnAdjustments });
+    res.json({ invoiceId, invoiceNumber, warranty, serials, returnAdjustments, exchange });
   } catch (err) {
     await client.query('ROLLBACK');
     throw err;

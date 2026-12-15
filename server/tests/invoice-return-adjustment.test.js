@@ -341,7 +341,22 @@ test('RA10b the save route computes no total from the trade-in', () => {
   // The call sits after every total is settled and its result goes only to
   // the response, never into the header or the lines.
   assert.match(ROUTE, /syncReturnAdjustmentsForInvoice\(/);
-  assert.match(ROUTE, /res\.json\(\{ invoiceId, invoiceNumber, warranty, serials, returnAdjustments \}\)/);
+  // `exchange` joined the response when the old machine started being
+  // recorded as part payment. It reports what the PAYMENTS ledger now says
+  // — paid, balance, status — and like returnAdjustments it is response
+  // only. The guarantee below is what matters and is unchanged: neither
+  // result is ever written back into the header or the lines.
+  assert.match(ROUTE,
+    /res\.json\(\{ invoiceId, invoiceNumber, warranty, serials, returnAdjustments, exchange \}\)/);
+  // The trade-in must not reach any tax or total column of the invoice.
+  for (const forbidden of [
+    /taxable_amount\s*=\s*[^;]*returnAdjustments/,
+    /total_amount\s*=\s*[^;]*returnAdjustments/,
+    /returnAdjustments[^;\n]*=>\s*header/
+  ]) {
+    assert.doesNotMatch(ROUTE, forbidden,
+      'the trade-in result must never be written into the header');
+  }
   const call = ROUTE.indexOf('syncReturnAdjustmentsForInvoice(\n');
   const commit = ROUTE.indexOf("await client.query('COMMIT')", call);
   assert.ok(call > 0 && commit > call, 'it must run inside the transaction, before COMMIT');

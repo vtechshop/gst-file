@@ -2092,10 +2092,15 @@ function renderReturnAdjSummary() {
   const total = (typeof adjustmentTotal === 'function')
     ? adjustmentTotal(returnAdjRows)
     : returnAdjRows.reduce((s, r) => s + (+r.return_value || 0), 0);
-  // Says plainly what it is and what it is not. The number is a record of
-  // what the customer handed over, not a deduction.
+  // Says plainly what it is and what it is not. It is not a deduction from
+  // the taxable value — but it IS money the customer has already given, so
+  // on Save it goes to the payments ledger and the balance falls by it.
+  // Both halves are stated, because showing only the first one is why this
+  // screen looked like it was doing nothing.
   box.innerHTML = 'Recorded return value: &#8377;' + Number(total).toFixed(2)
-    + ' <span class="fw-400 text-gray-mid">— recorded against this invoice; GST is still charged on the full value.</span>';
+    + ' <span class="fw-400 text-gray-mid">— on Save this is recorded as part payment, '
+    + 'so the balance due drops by &#8377;' + Number(total).toFixed(2)
+    + '. GST is still charged on the full value of the new machine.</span>';
 }
 
 // Returns an error string, or '' when every captured row is fine. Mirrors

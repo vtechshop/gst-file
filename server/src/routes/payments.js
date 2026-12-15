@@ -707,3 +707,12 @@ router.post('/:type/:invoiceId/:paymentId/delete', asyncRoute(async (req, res) =
 }));
 
 module.exports = router;
+
+// recomputeAndApply is THE definition of amount_paid/payment_status, and the
+// comment on it says so. The invoice save path needs it too, because an old
+// machine taken in part exchange is money the customer has already given and
+// has to move the balance the same way a cash receipt does.
+//
+// It is exported rather than copied on purpose: a second place computing
+// "paid" is exactly the drift this file was built to prevent.
+module.exports.recomputeAndApply = recomputeAndApply;
