@@ -66,6 +66,7 @@
     "migration_bank_accounts.sql",
     "migration_cheque_tracking.sql",
     "migration_purchase_order_payments.sql",
-    "migration_asset_register.sql"
+    "migration_asset_register.sql",
+    "migration_invoice_return_adjustments.sql"
   ]
 }

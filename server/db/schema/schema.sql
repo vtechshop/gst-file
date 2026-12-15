@@ -728,6 +728,78 @@ CREATE INDEX IF NOT EXISTS idx_invoice_items_invoice ON invoice_items(invoice_id
 -- New index (hsn_code)
 CREATE INDEX IF NOT EXISTS idx_invoice_items_hsn_code ON invoice_items(user_id, hsn_code);
 
+-- ── Defective / old machine taken in part exchange on a sales invoice ──
+--
+-- From migration_invoice_return_adjustments.sql. What the customer handed
+-- over when buying a new machine.
+--
+-- THIS TABLE CHANGES NO INVOICE TOTAL. Taking an old machine as part
+-- payment means the price is not wholly in money, which values the supply
+-- under Rule 27 of the CGST Rules (open market value) rather than s.15(1),
+-- so deducting the trade-in before GST would understate tax. The invoice
+-- therefore charges GST on the full value and these rows record what was
+-- received. The treatment is decided in shared/return-adjustment-rules.js
+-- and stored per row below, never read from configuration at display time.
+--
+-- NOT stock_serials and NOT products: a returned machine is usually another
+-- brand's, and nothing here may become sellable stock by accident.
+-- NOT sales_returns: that is a s.34 credit note for goods we sold.
+CREATE TABLE IF NOT EXISTS invoice_return_adjustments (
+  id UUID DEFAULT uuid_generate_v4() PRIMARY KEY,
+  user_id UUID REFERENCES users(id) ON DELETE RESTRICT NOT NULL,
+  created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+
+  -- (invoice_id, invoice_type) is the reference, as for invoice_items:
+  -- the parent is either b2b_invoices or b2c_invoices.
+  invoice_id UUID NOT NULL,
+  invoice_type TEXT NOT NULL CHECK (invoice_type IN ('b2b','b2c')),
+
+  -- The new machine this return is offset against. SET NULL, not CASCADE:
+  -- re-saving an invoice deletes and re-inserts every line, and a CASCADE
+  -- would destroy the record of the trade-in on the first edit.
+  invoice_item_id UUID REFERENCES invoice_items(id) ON DELETE SET NULL,
+
+  machine_name TEXT NOT NULL,
+  brand_model TEXT,
+  size_specification TEXT,
+  quantity DECIMAL(15,3) NOT NULL DEFAULT 1,
+  condition TEXT NOT NULL
+    CHECK (condition IN ('DEFECTIVE','DAMAGED','REPAIR_PENDING')),
+  return_value DECIMAL(15,2) NOT NULL DEFAULT 0,
+  reason TEXT,
+  remarks TEXT,
+
+  -- Which treatment was live when this row was written, kept per row so a
+  -- later setting change cannot restate an invoice already filed.
+  tax_treatment TEXT NOT NULL DEFAULT 'record_only'
+    CHECK (tax_treatment IN ('record_only','net_of_exchange')),
+  -- What was actually subtracted before GST. Always 0 under record_only.
+  applied_adjustment DECIMAL(15,2) NOT NULL DEFAULT 0,
+
+  CONSTRAINT invoice_return_adjustments_qty_positive
+    CHECK (quantity > 0),
+  CONSTRAINT invoice_return_adjustments_value_nonneg
+    CHECK (return_value >= 0),
+  CONSTRAINT invoice_return_adjustments_applied_nonneg
+    CHECK (applied_adjustment >= 0),
+  CONSTRAINT invoice_return_adjustments_applied_within_value
+    CHECK (applied_adjustment <= return_value),
+  -- The database itself refuses an unapproved deduction.
+  CONSTRAINT invoice_return_adjustments_record_only_deducts_nothing
+    CHECK (tax_treatment <> 'record_only' OR applied_adjustment = 0),
+
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_invoice_return_adjustments_invoice
+  ON invoice_return_adjustments(invoice_id, invoice_type);
+CREATE INDEX IF NOT EXISTS idx_invoice_return_adjustments_user
+  ON invoice_return_adjustments(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_invoice_return_adjustments_item
+  ON invoice_return_adjustments(invoice_item_id)
+  WHERE invoice_item_id IS NOT NULL;
+
 -- ── Business bank accounts (the accounts WE pay suppliers from) ──
 --
 -- Declared BEFORE payments, which references it.

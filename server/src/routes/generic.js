@@ -858,6 +858,23 @@ const TABLES = {
       'fx_rate','fx_taxable_value','fx_total_amount',
       'sort_order','created_at','updated_at']
   },
+  // Old machines taken in part exchange against a sales invoice.
+  //
+  // Its own table on purpose, and read-only in practice: the rows are
+  // written by the invoice save (services/return-adjustments.js), which is
+  // what guarantees tax_treatment and applied_adjustment are set together
+  // and consistently. A direct insert here could claim any pair, including
+  // a deduction nobody approved — the table's own CHECK constraints refuse
+  // the worst of that, but the save route is the only place that decides.
+  invoice_return_adjustments: {
+    columns: ['id','user_id','created_by','invoice_id','invoice_type','invoice_item_id',
+      'machine_name','brand_model','size_specification','quantity','condition',
+      'return_value','reason','remarks',
+      // Which treatment was live when the row was written, and what it
+      // actually took off the tax base (0 under record_only).
+      'tax_treatment','applied_adjustment',
+      'created_at','updated_at']
+  },
   // Warranty register. Its own table on purpose: no Dashboard, Reports,
   // ledger, GSTR-1 or GSTR-3B query reads it, so a warranty cannot leak into
   // any of those by accident. Every read here is scoped to the caller's

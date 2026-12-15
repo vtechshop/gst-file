@@ -753,6 +753,18 @@ async function loadInvoiceForEdit(type, id) {
   if (!itemRows) return;
   const items = itemRows[0];
 
+  // Old machines taken in part exchange, if any. Read separately and
+  // tolerantly: a database that predates this feature has no such table,
+  // and an invoice that never had a trade-in simply returns nothing.
+  // Either way the invoice must still open, so a failure here is not
+  // allowed to abort the load.
+  let returnAdjRecords = [];
+  try {
+    const got = await _supabase.from('invoice_return_adjustments').select('*')
+      .eq('invoice_id', id).eq('invoice_type', type);
+    if (got && Array.isArray(got.data)) returnAdjRecords = got.data;
+  } catch (_) { returnAdjRecords = []; }
+
   invoiceEditId = id;
   invoiceEditType = type;
 
@@ -828,6 +840,11 @@ async function loadInvoiceForEdit(type, id) {
   // raised before this feature - restores an empty box and totals
   // identical to the ones it was saved with.
   restoreInvoiceTransport(rec);
+
+  // The trade-ins, after the lines, because each one names a line by
+  // position and activeItems is what defines those positions. An invoice
+  // with none restores the section closed and unchanged.
+  restoreReturnAdjustments(returnAdjRecords, activeItems);
 
   document.getElementById('invPageTitle').textContent = 'Edit Invoice';
   document.getElementById('invSaveBtn').innerHTML = '<i class="fas fa-save"></i> Update Invoice';
@@ -1920,4 +1937,226 @@ function invPaymentFieldError() {
     if (!getInvText('invChequeDate')) return 'Give the cheque date.';
   }
   return '';
+}
+
+// ===========================================================================
+// Defective Machine Replacement / Old Machine Return
+//
+// RECORDED, NOT DEDUCTED. Nothing below touches currentItems, the rollup,
+// the GST columns or the total. Taking an old machine as part payment means
+// the price is not wholly in money, which values the supply at open market
+// value under Rule 27 of the CGST Rules; deducting the trade-in before GST
+// would understate tax. The treatment lives in one place,
+// shared/return-adjustment-rules.js, and is deliberately inert until a CA
+// confirms it in writing.
+//
+// The rows are addressed by POSITION in the items table, never by
+// invoice_items.id: every save deletes and re-inserts the lines, so an id
+// read when the form opened is stale by the time it is sent back.
+// ===========================================================================
+
+let returnAdjRows = [];
+
+// This page's own escaper, following the per-file convention used by
+// invoice-list.js, bank-accounts.js and the rest. Every value below is
+// typed by the user and goes into innerHTML.
+function escRetHtml(v) {
+  return (v == null ? '' : String(v))
+    .replace(/&/g, '&amp;').replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function returnAdjEnabled() {
+  const t = document.getElementById('returnAdjToggle');
+  return !!(t && t.checked);
+}
+
+function onReturnAdjToggleChange() {
+  const on = returnAdjEnabled();
+  const body = document.getElementById('returnAdjBody');
+  const label = document.getElementById('returnAdjToggleLabel');
+  if (body) body.classList.toggle('d-none', !on);
+  if (label) label.textContent = on ? 'Recording' : 'Not Required';
+  // Switching it on with nothing captured offers one blank row, the way
+  // the items table does, rather than an empty table and a hunt for the
+  // Add button.
+  if (on && !returnAdjRows.length) addReturnAdjRow();
+  if (!on) { returnAdjRows = []; renderReturnAdjRows(); }
+  renderReturnAdjSummary();
+}
+
+function blankReturnAdjRow() {
+  return {
+    machine_name: '', brand_model: '', size_specification: '',
+    quantity: 1, condition: 'DEFECTIVE', line_index: '',
+    return_value: 0, reason: '', remarks: ''
+  };
+}
+
+function addReturnAdjRow() {
+  returnAdjRows.push(blankReturnAdjRow());
+  renderReturnAdjRows();
+}
+
+function removeReturnAdjRow(i) {
+  returnAdjRows.splice(i, 1);
+  renderReturnAdjRows();
+}
+
+function onReturnAdjField(i, field, value) {
+  if (!returnAdjRows[i]) return;
+  returnAdjRows[i][field] = value;
+  renderReturnAdjSummary();
+}
+
+// The product lines currently on the invoice, as the choices for "offset
+// against". Read live rather than cached: the user may add a machine after
+// opening this section.
+function returnAdjLineChoices() {
+  const rows = (typeof currentItems !== 'undefined' && Array.isArray(currentItems)) ? currentItems : [];
+  return rows
+    .map((r, idx) => ({ idx, name: r.product_name, taxable: +r.taxable_value || 0,
+                        qty: r.quantity, rate: r.rate, gst: r.gst_percentage }))
+    .filter(c => c.name);
+}
+
+function renderReturnAdjNewMachines() {
+  const box = document.getElementById('returnAdjNewMachines');
+  if (!box) return;
+  const choices = returnAdjLineChoices();
+  if (!choices.length) {
+    box.innerHTML = 'Add a product in Items above; the machine is chosen per returned unit below.';
+    return;
+  }
+  // Section A of the brief: the new machine as the invoice already has it.
+  // Read-only on purpose - the single product selection is the items table,
+  // and a second one here would be a second source of truth.
+  box.innerHTML = '<table class="table"><thead><tr>'
+    + '<th>Product</th><th>Qty</th><th>Selling Price</th><th>GST %</th><th>Taxable</th>'
+    + '</tr></thead><tbody>'
+    + choices.map(c => '<tr>'
+        + '<td>' + escRetHtml(String(c.name)) + '</td>'
+        + '<td>' + escRetHtml(String(c.qty)) + '</td>'
+        + '<td>' + Number(c.rate || 0).toFixed(2) + '</td>'
+        + '<td>' + Number(c.gst || 0) + '</td>'
+        + '<td>' + c.taxable.toFixed(2) + '</td>'
+        + '</tr>').join('')
+    + '</tbody></table>';
+}
+
+function renderReturnAdjRows() {
+  const body = document.getElementById('returnAdjRows');
+  if (!body) return;
+  const choices = returnAdjLineChoices();
+  const conditions = (typeof CONDITIONS !== 'undefined' && Array.isArray(CONDITIONS))
+    ? CONDITIONS : ['DEFECTIVE', 'DAMAGED', 'REPAIR_PENDING'];
+  const pretty = { DEFECTIVE: 'Defective', DAMAGED: 'Damaged', REPAIR_PENDING: 'Repair Pending' };
+
+  body.innerHTML = returnAdjRows.map((r, i) => {
+    const opts = ['<option value="">— choose —</option>'].concat(choices.map(c =>
+      '<option value="' + c.idx + '"' + (String(r.line_index) === String(c.idx) ? ' selected' : '') + '>'
+      + escRetHtml(String(c.name)) + ' (' + c.taxable.toFixed(2) + ')</option>')).join('');
+    const conds = conditions.map(c =>
+      '<option value="' + c + '"' + (r.condition === c ? ' selected' : '') + '>'
+      + (pretty[c] || c) + '</option>').join('');
+    const f = (field, type, val, extra) =>
+      '<input type="' + type + '" class="form-control" value="' + escRetHtml(String(val == null ? '' : val)) + '"'
+      + (extra || '') + ' oninput="onReturnAdjField(' + i + ',\'' + field + '\',this.value)">';
+    return '<tr>'
+      + '<td>' + f('machine_name', 'text', r.machine_name) + '</td>'
+      + '<td>' + f('brand_model', 'text', r.brand_model) + '</td>'
+      + '<td>' + f('size_specification', 'text', r.size_specification) + '</td>'
+      + '<td>' + f('quantity', 'number', r.quantity, ' min="0" step="0.001"') + '</td>'
+      + '<td><select class="form-control" onchange="onReturnAdjField(' + i + ',\'condition\',this.value)">' + conds + '</select></td>'
+      + '<td><select class="form-control" onchange="onReturnAdjField(' + i + ',\'line_index\',this.value)">' + opts + '</select></td>'
+      + '<td>' + f('return_value', 'number', r.return_value, ' min="0" step="0.01"') + '</td>'
+      + '<td>' + f('reason', 'text', r.reason) + '</td>'
+      + '<td>' + f('remarks', 'text', r.remarks) + '</td>'
+      + '<td><button type="button" class="btn btn-sm btn-danger" onclick="removeReturnAdjRow(' + i + ')" aria-label="Remove">&times;</button></td>'
+      + '</tr>';
+  }).join('');
+
+  renderReturnAdjNewMachines();
+  renderReturnAdjSummary();
+}
+
+function renderReturnAdjSummary() {
+  const box = document.getElementById('returnAdjSummary');
+  const err = document.getElementById('returnAdjError');
+  if (err) err.textContent = returnAdjEnabled() ? (returnAdjustmentsProblem() || '') : '';
+  if (!box) return;
+  if (!returnAdjEnabled() || !returnAdjRows.length) { box.textContent = ''; return; }
+  const total = (typeof adjustmentTotal === 'function')
+    ? adjustmentTotal(returnAdjRows)
+    : returnAdjRows.reduce((s, r) => s + (+r.return_value || 0), 0);
+  // Says plainly what it is and what it is not. The number is a record of
+  // what the customer handed over, not a deduction.
+  box.innerHTML = 'Recorded return value: &#8377;' + Number(total).toFixed(2)
+    + ' <span class="fw-400 text-gray-mid">— recorded against this invoice; GST is still charged on the full value.</span>';
+}
+
+// Returns an error string, or '' when every captured row is fine. Mirrors
+// invPaymentFieldError() and serialLinesProblem(), so Save refuses in the
+// same way for the same kind of reason.
+function returnAdjustmentsProblem() {
+  if (!returnAdjEnabled()) return '';
+  if (!returnAdjRows.length) return '';
+  if (typeof validateReturnLine !== 'function') return '';
+  const choices = returnAdjLineChoices();
+  for (let i = 0; i < returnAdjRows.length; i++) {
+    const r = returnAdjRows[i];
+    const chosen = choices.find(c => String(c.idx) === String(r.line_index));
+    const verdict = validateReturnLine(r, chosen ? chosen.taxable : 0);
+    if (!verdict.valid) return 'Returned machine ' + (i + 1) + ': ' + verdict.message;
+  }
+  return '';
+}
+
+// What goes in the save payload. undefined when the section is off, so
+// JSON.stringify drops the key entirely and the request is byte-for-byte
+// what this page has always sent.
+function collectReturnAdjustments() {
+  if (!returnAdjEnabled() || !returnAdjRows.length) return undefined;
+  return returnAdjRows.map(r => ({
+    machine_name: r.machine_name,
+    brand_model: r.brand_model,
+    size_specification: r.size_specification,
+    quantity: r.quantity,
+    condition: r.condition,
+    line_index: r.line_index === '' ? null : Number(r.line_index),
+    return_value: r.return_value,
+    reason: r.reason,
+    remarks: r.remarks
+  }));
+}
+
+// Reopening a saved invoice. The stored rows name a line by its id; that id
+// is still valid until the next save, so it is mapped back to a position
+// here and re-sent as a position.
+function restoreReturnAdjustments(rows, itemRows) {
+  returnAdjRows = (rows || []).map(r => {
+    let idx = '';
+    if (r.invoice_item_id && Array.isArray(itemRows)) {
+      const at = itemRows.findIndex(it => it.id === r.invoice_item_id);
+      if (at >= 0) idx = at;
+    }
+    return {
+      machine_name: r.machine_name || '',
+      brand_model: r.brand_model || '',
+      size_specification: r.size_specification || '',
+      quantity: r.quantity,
+      condition: r.condition,
+      line_index: idx,
+      return_value: r.return_value,
+      reason: r.reason || '',
+      remarks: r.remarks || ''
+    };
+  });
+  const toggle = document.getElementById('returnAdjToggle');
+  if (toggle) toggle.checked = returnAdjRows.length > 0;
+  const body = document.getElementById('returnAdjBody');
+  if (body) body.classList.toggle('d-none', !returnAdjRows.length);
+  const label = document.getElementById('returnAdjToggleLabel');
+  if (label) label.textContent = returnAdjRows.length ? 'Recording' : 'Not Required';
+  renderReturnAdjRows();
 }

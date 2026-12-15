@@ -24,6 +24,9 @@ const { applyStockDelta } = require('../services/stock-ledger');
 // Serial units move with the sale that moves them, in its transaction.
 const serialsSvc = require('../services/stock-serials');
 const { validateTransportCharge, transportGstAmount, principalGstRate } = require('../utils/validation');
+// Old machines taken in part exchange. Recorded against the invoice and its
+// lines; deliberately changes no total — see the service's header note.
+const { syncReturnAdjustmentsForInvoice } = require('../services/return-adjustments');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -669,8 +672,20 @@ router.post('/:type/save-with-items', asyncRoute(async (req, res) => {
     const warranty = await syncWarrantiesForInvoice(
       client, req.userId, type, invoiceId, header, savedItems, reserveDocumentNumberOn);
 
+    // ── Old machines taken in part exchange ──
+    // Inside the transaction and after the lines exist, for the same
+    // reason the warranty register is: the rows address a line by
+    // position, and invoice_items.id is new after every save.
+    //
+    // Records only. Every total above this line was computed without any
+    // knowledge of a trade-in and is left exactly as it was — the trade-in
+    // does not reduce the taxable value. See
+    // shared/return-adjustment-rules.js for why.
+    const returnAdjustments = await syncReturnAdjustmentsForInvoice(
+      client, req.userId, type, invoiceId, req.body, savedItems, process.env);
+
     await client.query('COMMIT');
-    res.json({ invoiceId, invoiceNumber, warranty, serials });
+    res.json({ invoiceId, invoiceNumber, warranty, serials, returnAdjustments });
   } catch (err) {
     await client.query('ROLLBACK');
     throw err;
@@ -841,6 +856,20 @@ router.post('/:type/:id/cascade-delete', asyncRoute(async (req, res) => {
     // once. A unit already RETURNED through a sales return has moved on and
     // is left alone by unsellSerials.
     if (soldUnits.length) await serialsSvc.unsellSerials(client, req.userId, soldUnits);
+
+    // Trade-ins go with the invoice. Deleted BEFORE the lines: the link to
+    // a line is ON DELETE SET NULL, so removing the lines first would leave
+    // these rows behind pointing at an invoice that no longer exists, and
+    // nothing would ever collect them. A table an older database has not
+    // got is skipped, the same way documentsNamingInvoice does it.
+    const { rows: hasReturns } = await client.query(
+      'SELECT to_regclass($1) AS t', ['public.invoice_return_adjustments']);
+    if (hasReturns[0].t) {
+      await client.query(
+        'DELETE FROM invoice_return_adjustments WHERE invoice_id = $1 AND invoice_type = $2 AND user_id = $3',
+        [id, type, req.userId]
+      );
+    }
 
     await client.query('DELETE FROM invoice_items WHERE invoice_id = $1 AND invoice_type = $2 AND user_id = $3', [id, type, req.userId]);
     await client.query(

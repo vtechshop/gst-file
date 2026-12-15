@@ -339,14 +339,15 @@ test('C9 NOT NULL on user_id is untouched', async () => {
   // The snapshot covers every pg_attribute row named user_id, index
   // columns included, so NOT NULL is counted on the `|true` lines exactly
   // as the original assertion did.
-  // 51 since bank_accounts (one) and the Asset Register's assets and
-  // asset_categories (two) joined them. Counted rather than pinned would
+  // 52 since bank_accounts (one), the Asset Register's assets and
+  // asset_categories (two), and invoice_return_adjustments (one - the old
+  // machine taken in part exchange) joined them. Counted rather than pinned would
   // assert nothing here, because the snapshot it is compared against is
   // the same query - the number is what says a column did not lose NOT
   // NULL while this migration ran. It is updated deliberately, in the same
   // change that adds a tenant table, which is the point of pinning it.
-  assert.equal(tenant.filter(l => l.endsWith('|true')).length, 51,
-    'all 51 tenant user_id columns are still NOT NULL');
+  assert.equal(tenant.filter(l => l.endsWith('|true')).length, 52,
+    'all 52 tenant user_id columns are still NOT NULL');
 });
 
 test('C10 ON UPDATE behaviour is preserved', async () => {

@@ -1591,6 +1591,16 @@ async function saveInvoiceWithItems(type, headerBase, editId, userId, opts) {
     if (problem) { showToast(problem, 'error'); return false; }
   }
 
+  // A captured old machine must be complete and must not be credited above
+  // the machine it is offset against. Refused here, while the person can
+  // still fix it, rather than by the server after the fact — and refused
+  // even though it changes no tax today, because a bad row would become a
+  // bad deduction the moment the treatment ever changed.
+  if (typeof returnAdjustmentsProblem === 'function') {
+    const problem = returnAdjustmentsProblem();
+    if (problem) { showToast(problem, 'error'); return false; }
+  }
+
   // The rollup, in the currency the invoice is billed in.
   const rollups = computeInvoiceRollups();
 
@@ -1641,6 +1651,18 @@ async function saveInvoiceWithItems(type, headerBase, editId, userId, opts) {
       // server numbers the invoice itself, which is the default and what an
       // older page sends.
       body: JSON.stringify({ editId, header, items,
+        // Old machines taken in part exchange. RECORDED ONLY: not one
+        // figure in `header` or `items` above is computed from these, and
+        // the server does not read them into any total either. An invoice
+        // with a trade-in and the same invoice without one carry identical
+        // taxable_amount, gst_amount and total_amount. See
+        // shared/return-adjustment-rules.js for why the deduction is off.
+        //
+        // Defined by invoice-entry.js, which loads after this file, so the
+        // call is guarded: a page that does not offer the section sends
+        // nothing and the server treats absent and empty alike.
+        return_adjustments: typeof collectReturnAdjustments === 'function'
+          ? collectReturnAdjustments() : undefined,
         movedFrom: opts && opts.movedFrom,
         numberingMode: opts && opts.numberingMode })
     });

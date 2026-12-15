@@ -61,11 +61,24 @@ async function fetchInvoiceRecord(type, id) {
   const activeItems = itemRead[0].sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
   if (activeItems.length) items = activeItems;
 
+  // Old machines taken in part exchange. Read tolerantly, unlike the lines
+  // above: a database predating this feature has no such table, and an
+  // invoice that never had a trade-in has no rows. Neither may stop an
+  // invoice printing, so a failure here yields an empty list rather than
+  // aborting the document.
+  let returnAdjustments = [];
+  try {
+    const got = await _supabase.from('invoice_return_adjustments').select('*')
+      .eq('invoice_id', data.id).eq('invoice_type', type);
+    if (got && Array.isArray(got.data)) returnAdjustments = got.data;
+  } catch (_) { returnAdjustments = []; }
+
   return {
     type,
     id: data.id,
     invoice_number: data.invoice_number || (type === 'b2c' ? ('B2C-' + data.id.slice(0, 8).toUpperCase()) : ''),
     invoice_date: data.invoice_date,
+    return_adjustments: returnAdjustments,
     customer_name: data.customer_name || (type === 'b2c' ? 'Walk-in Customer (B2C)' : ''),
     gstin: data.gst_number || '',
     state: data.state || customer?.state || '',
@@ -574,6 +587,46 @@ function warrantyDetailLines(inv) {
   ].filter(Boolean);
 }
 
+// ── Defective / old machine taken in part exchange ───────────────────
+//
+// DESCRIPTIVE. These lines are printed BESIDE the totals, never inside the
+// totals column, and that placement is deliberate: every row in that
+// column adds up down it, so putting a trade-in there - above all one
+// labelled "Less:" - would state an arithmetic that did not happen.
+//
+// GST on this invoice is charged on the full value of the new machine.
+// Part exchange is consideration not wholly in money, which is valued at
+// open market value under Rule 27 of the CGST Rules, so the trade-in does
+// not reduce the taxable value. The figure is printed because the customer
+// handed over a machine and the document should say so.
+function returnAdjustmentLines(inv) {
+  const rows = (inv && Array.isArray(inv.return_adjustments)) ? inv.return_adjustments : [];
+  if (!rows.length) return [];
+  const pretty = { DEFECTIVE: 'Defective', DAMAGED: 'Damaged', REPAIR_PENDING: 'Repair Pending' };
+  const out = ['Defective Machine / Old Machine Received:'];
+  let total = 0;
+  for (const r of rows) {
+    const bits = [r.machine_name];
+    if (r.brand_model) bits.push(r.brand_model);
+    if (r.size_specification) bits.push(r.size_specification);
+    const qty = Number(r.quantity || 0);
+    const value = Number(r.return_value || 0);
+    total += value;
+    out.push('  ' + bits.join(' / ')
+      + '  Qty ' + (Number.isInteger(qty) ? qty : qty.toFixed(3))
+      + '  (' + (pretty[r.condition] || r.condition) + ')'
+      + '  Return Value ' + formatNum(value));
+    if (r.reason) out.push('    Reason: ' + r.reason);
+  }
+  out.push('  Total Return Adjustment Recorded: ' + formatNum(total));
+  // Said plainly on the document, because a customer reading a return
+  // value next to an invoice total will otherwise assume it was taken off.
+  out.push('  Recorded against this invoice. GST has been charged on the');
+  out.push('  full value of the new machine and this amount has NOT been');
+  out.push('  deducted from the taxable value.');
+  return out;
+}
+
 function bankDetailLines(p) {
   if (!p) return [];
   return [
@@ -940,6 +993,13 @@ async function buildInvoicePDFDoc(inv) {
     const warrantyLines = warrantyDetailLines(inv).flatMap(
       (line) => doc.splitTextToSize(line, CELL_TEXT_W));
 
+    // Trade-ins, wrapped here for the same reason: the closing block's
+    // height decides whether it fits on this page, and these lines can run
+    // long. Its own block rather than appended to the warranty lines, so it
+    // gets its own heading and cannot read as warranty text.
+    const returnLines = returnAdjustmentLines(inv).flatMap(
+      (line) => doc.splitTextToSize(line, CELL_TEXT_W));
+
     // Terms are wrapped here for the same reason as the warranty lines above:
     // the closing block's height is what decides whether it fits on this page,
     // and a paragraph of conditions can run to several lines. Measuring the
@@ -981,13 +1041,14 @@ async function buildInvoicePDFDoc(inv) {
     const ROW_A_H = 7;                                    // GSTIN | Sub Total
     const bankBlockH = bankLines.length ? 4 + bankLines.length * 3.8 : 0;
     const warrantyBlockH = warrantyLines.length ? 5 + warrantyLines.length * 3.8 : 0;
+    const returnBlockH = returnLines.length ? 5 + returnLines.length * 3.8 : 0;
     const QR_BLOCK_H = 26;                                // 22mm code + caption
     // totalsRows[0] is the Subtotal, which has its own strip above; everything
     // after it - the taxes and any round off - is the tax summary. Read, not
     // rebuilt: the list itself is exactly as it was constructed.
     const taxLines = totalsRows.slice(1);
     const ROW_B_H = Math.max(
-      bankBlockH + warrantyBlockH,                        // left, stacked
+      bankBlockH + warrantyBlockH + returnBlockH,        // left, stacked
       QR_BLOCK_H,                                         // left, alongside
       5 + (1 + taxLines.length) * 4.6                     // right
     ) + 4;
@@ -1119,6 +1180,15 @@ async function buildInvoicePDFDoc(inv) {
       doc.text('WARRANTY', L + 2, bankY + 1);
       doc.setFont('helvetica', 'normal'); doc.setFontSize(7.8); doc.setTextColor(40, 40, 40);
       warrantyLines.forEach((t, i) => doc.text(t, L + 2, bankY + 5 + i * 3.8, { maxWidth: CELL_TEXT_W }));
+      bankY += 5 + warrantyLines.length * 3.8;
+    }
+    // The old machine the customer handed over. Its own heading, and
+    // outside the totals column on purpose - see returnAdjustmentLines().
+    if (returnLines.length) {
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(8); doc.setTextColor(0, 0, 0);
+      doc.text('MACHINE RECEIVED IN EXCHANGE', L + 2, bankY + 1);
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(7.8); doc.setTextColor(40, 40, 40);
+      returnLines.forEach((t, i) => doc.text(t, L + 2, bankY + 5 + i * 3.8, { maxWidth: CELL_TEXT_W }));
     }
 
     // The QR carries the verification ADDRESS, not the invoice - unchanged.

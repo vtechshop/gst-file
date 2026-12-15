@@ -61,6 +61,10 @@ const CONTROLS = [
   ['invWarrantyStart', 'onchange=onWarrantyStartChange()'],
   ['invWarrantyUntil', 'onchange=onWarrantyUntilEdited()'],
   ['invWarrantyTerms', ''],
+  // Defective Machine Replacement / Old Machine Return. Only the toggle
+  // is in the markup; the capture rows are built by invoice-entry.js, so
+  // they are not part of this static inventory.
+  ['returnAdjToggle', 'onchange=onReturnAdjToggleChange()'],
   ['transportToggle', 'onchange=onTransportToggleChange()'],
   ['exportToggle', 'onchange=onExportToggleChange()'],
   ['invDifferential65', ''],
