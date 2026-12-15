@@ -346,6 +346,84 @@ test('RA10c deleting an invoice takes its trade-ins with it', () => {
   assert.ok(del > 0 && delItems > del);
 });
 
+// ── Deploy order: the code may land before the migration ─────────────
+//
+// The code reaches a server by a deploy and the table by someone running
+// SQL. Nothing forces the order. These run against a REAL connection with
+// the table genuinely absent, because the hazard is invisible to any test
+// whose database already has it - which is every other test here.
+
+const { Client } = require(path.join(ROOT, 'server', 'node_modules', 'pg'));
+const DBURL = process.env.STOCK_TEST_DATABASE_URL;
+
+test('RA17 an ordinary invoice still saves on a database without the table', { skip: !DBURL }, async () => {
+  const svc = require(path.join(ROOT, 'server', 'src', 'services', 'return-adjustments.js'));
+  const c = new Client({ connectionString: DBURL });
+  await c.connect();
+  try {
+    assert.notEqual((await c.query('SELECT current_database() d')).rows[0].d, 'gst_invoicing',
+      'refusing to run against the development database');
+    await c.query('BEGIN');
+    // Hide the table from this transaction only. ROLLBACK puts it back.
+    await c.query('ALTER TABLE invoice_return_adjustments RENAME TO _ra_hidden_for_test');
+    assert.equal(await svc.tableExists(c), false, 'precondition: the table must look absent');
+
+    // No trade-in: the save path must not raise, and must not DELETE.
+    const out = await svc.syncReturnAdjustmentsForInvoice(
+      c, '00000000-0000-0000-0000-000000000001', 'b2b',
+      '00000000-0000-0000-0000-000000000002', {}, [], {});
+    assert.equal(out.count, 0);
+    assert.equal(out.skipped, 'table_absent');
+
+    // And reading is empty rather than an error.
+    assert.deepEqual(await svc.readReturnAdjustmentsForInvoice(
+      c, '00000000-0000-0000-0000-000000000001', 'b2b',
+      '00000000-0000-0000-0000-000000000002'), []);
+  } finally {
+    await c.query('ROLLBACK');
+    await c.end();
+  }
+});
+
+test('RA18 but a real trade-in is refused loudly, never silently dropped', { skip: !DBURL }, async () => {
+  const svc = require(path.join(ROOT, 'server', 'src', 'services', 'return-adjustments.js'));
+  const c = new Client({ connectionString: DBURL });
+  await c.connect();
+  try {
+    await c.query('BEGIN');
+    await c.query('ALTER TABLE invoice_return_adjustments RENAME TO _ra_hidden_for_test');
+    const body = { return_adjustments: [
+      { machine_name: 'Old Press', quantity: 1, condition: 'DEFECTIVE', return_value: 55000 }] };
+    await assert.rejects(
+      () => svc.syncReturnAdjustmentsForInvoice(
+        c, '00000000-0000-0000-0000-000000000001', 'b2b',
+        '00000000-0000-0000-0000-000000000002', body, [], {}),
+      err => {
+        assert.equal(err.code, 'return_adjustments_table_missing');
+        assert.equal(err.status, 503);
+        assert.match(err.message, /has not been migrated/);
+        return true;
+      },
+      'a captured machine must never be dropped in silence'
+    );
+  } finally {
+    await c.query('ROLLBACK');
+    await c.end();
+  }
+});
+
+test('RA19 the guard exists on both paths, and matches the one in invoices.js', () => {
+  assert.match(SERVICE, /async function tableExists/);
+  assert.match(SERVICE, /to_regclass\(\$1\)/);
+  // Both entry points check before touching the table.
+  const sync = SERVICE.indexOf('async function syncReturnAdjustmentsForInvoice');
+  const del = SERVICE.indexOf('DELETE FROM invoice_return_adjustments', sync);
+  const guard = SERVICE.indexOf('await tableExists(client)', sync);
+  assert.ok(guard > sync && guard < del,
+    'the existence check must come BEFORE the unconditional delete');
+  assert.match(SERVICE, /if \(!\(await tableExists\(client\)\)\) return \[\];/);
+});
+
 // ── Wiring ───────────────────────────────────────────────────────────
 
 test('RA11 the migration is registered, and ordered by what it depends on', () => {

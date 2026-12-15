@@ -65,8 +65,46 @@ function lineAt(savedItems, index) {
   return savedItems[i];
 }
 
+// Does this database have the table yet?
+//
+// THIS IS NOT DEFENSIVE PADDING. The code and the migration reach a server
+// by two different routes - a deploy and a DBA running SQL - and nothing
+// forces the order. If the code lands first and this is not checked, the
+// unconditional DELETE below raises 42P01 inside the save transaction, and
+// since it runs on EVERY invoice save, EVERY INVOICE SAVE FAILS - including
+// ordinary invoices with no trade-in anywhere near them. Tests never see it
+// because the test database always has the table.
+//
+// routes/invoices.js already guards its delete-cascade this way. It was the
+// inconsistency between the two that created the hazard.
+async function tableExists(client) {
+  const { rows } = await client.query(
+    'SELECT to_regclass($1) AS t', ['public.invoice_return_adjustments']);
+  return !!rows[0].t;
+}
+
 async function syncReturnAdjustmentsForInvoice(client, userId, type, invoiceId, body, savedItems, env) {
   const adjustments = readAdjustments(body);
+
+  if (!(await tableExists(client))) {
+    // No table. An ordinary invoice must still save, exactly as it did
+    // before this feature existed.
+    if (!adjustments.length) {
+      return { count: 0, recordedTotal: 0, appliedTotal: 0,
+               treatment: rules.DEFAULT_TREATMENT, skipped: 'table_absent' };
+    }
+    // But someone actually typed an old machine into the form, and there is
+    // nowhere to put it. Silently dropping it would tell them the trade-in
+    // was recorded when nothing was, which is worse than refusing: the
+    // invoice is the record, and a record that quietly lost a 55,000
+    // trade-in is a dispute with a customer later.
+    throw bad(
+      'This invoice records an old machine taken in exchange, but the database has not been ' +
+      'migrated for it yet (invoice_return_adjustments is missing). Apply ' +
+      'migration_invoice_return_adjustments.sql, or remove the returned machine and save again.',
+      503, 'return_adjustments_table_missing'
+    );
+  }
 
   // Always clear first, so an edit that removes a trade-in actually
   // removes it. Scoped on user_id as well as the invoice: a tenant may
@@ -152,6 +190,10 @@ async function syncReturnAdjustmentsForInvoice(client, userId, type, invoiceId, 
 
 // Everything captured against one invoice, for the editor and the PDF.
 async function readReturnAdjustmentsForInvoice(client, userId, type, invoiceId) {
+  // Same reason as the save path: an invoice must still be readable on a
+  // database that has not been migrated yet. No rows is the truthful
+  // answer there - no trade-in can have been recorded without the table.
+  if (!(await tableExists(client))) return [];
   const { rows } = await client.query(
     `SELECT id, invoice_item_id, machine_name, brand_model, size_specification,
             quantity, condition, return_value, reason, remarks,
@@ -168,5 +210,6 @@ module.exports = {
   syncReturnAdjustmentsForInvoice,
   readReturnAdjustmentsForInvoice,
   readAdjustments,
-  lineAt
+  lineAt,
+  tableExists
 };
