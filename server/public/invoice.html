@@ -27,7 +27,7 @@
   <script src="client/js/pages/serial-entry.js?v=1"></script>
   <script src="client/js/pages/invoice-pdf.js?v=53"></script>
   <script src="client/js/pages/payments.js?v=33"></script>
-  <script src="client/js/pages/invoice-entry.js?v=47"></script>
+  <script src="client/js/pages/invoice-entry.js?v=48"></script>
   <!-- Invoice scanner. Uploads to /api/invoice-read, which calls Gemini
        with a server-held key; no OCR library is loaded in the browser. -->
   <script src="client/js/pages/invoice-scan.js?v=32"></script>
@@ -477,8 +477,13 @@
               </div>
 
               <div class="section-title fs-13 mb-10">B. Old Machine — Received from Customer</div>
-              <div class="table-wrap mb-10">
-                <table class="table" id="returnAdjTable">
+              <!-- table-wrapper (overflow-x:auto) and data-table are the
+                   classes the stylesheet actually defines, and every other
+                   table in the application uses. Without the wrapper this
+                   table has no horizontal scroll, so the last column and
+                   the remove button were clipped at the right edge. -->
+              <div class="table-wrapper mb-10">
+                <table class="data-table" id="returnAdjTable">
                   <thead>
                     <tr>
                       <th style="min-width:150px;">Machine Name</th>

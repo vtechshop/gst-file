@@ -2031,7 +2031,10 @@ function renderReturnAdjNewMachines() {
   // Section A of the brief: the new machine as the invoice already has it.
   // Read-only on purpose - the single product selection is the items table,
   // and a second one here would be a second source of truth.
-  box.innerHTML = '<table class="table"><thead><tr>'
+  // table-wrapper gives the horizontal scroll and data-table the styling;
+  // they are the classes the stylesheet defines and the rest of the
+  // application uses. Plain "table" matches no rule and renders unstyled.
+  box.innerHTML = '<div class="table-wrapper"><table class="data-table"><thead><tr>'
     + '<th>Product</th><th>Qty</th><th>Selling Price</th><th>GST %</th><th>Taxable</th>'
     + '</tr></thead><tbody>'
     + choices.map(c => '<tr>'
@@ -2041,7 +2044,7 @@ function renderReturnAdjNewMachines() {
         + '<td>' + Number(c.gst || 0) + '</td>'
         + '<td>' + c.taxable.toFixed(2) + '</td>'
         + '</tr>').join('')
-    + '</tbody></table>';
+    + '</tbody></table></div>';
 }
 
 function renderReturnAdjRows() {

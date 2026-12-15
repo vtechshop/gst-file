@@ -553,7 +553,7 @@ test('EX15 the save route accepts the new columns, and the page is served fresh'
   for (const c of ['fx_rate', 'fx_taxable_value']) {
     assert.ok(GENERIC.includes(`'${c}'`), 'the item allowlist carries ' + c);
   }
-  for (const key of ['client/js/pages/invoice-items.js?v=52', 'client/js/pages/invoice-entry.js?v=47',
+  for (const key of ['client/js/pages/invoice-items.js?v=52', 'client/js/pages/invoice-entry.js?v=48',
     'client/js/pages/invoice-pdf.js?v=53', 'client/css/style.css?v=41']) {
     assert.ok(HTML.includes(key), 'invoice.html loads ' + key);
   }
