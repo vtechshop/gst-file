@@ -433,6 +433,28 @@ function renderItemsSectionShell(containerId) {
         <span class="label">Amount in Words</span>
         <span class="value fs-12 text-muted-sm text-right" id="itemsAmountWords"></span>
       </div>
+      <!-- An old machine taken in part exchange does NOT reduce the tax, so
+           the Grand Total above is the full value of the supply and stays
+           that way: Rule 27, consideration not wholly in money. What it does
+           reduce is what the customer still has to hand over.
+           Shown here because the screen otherwise looks like it did nothing
+           with the machine that was just recorded. Both rows are hidden on
+           every invoice without a trade-in. -->
+      <div class="calc-row" id="itemsPartExchangeRow" style="display:none;">
+        <span class="label">Less: Old Machine Received</span>
+        <span class="value"><b id="itemsPartExchangeValue" class="text-danger">0.00</b></span>
+      </div>
+      <div class="calc-row total" id="itemsBalancePayableRow" style="display:none;">
+        <span class="label">Payable After Exchange</span>
+        <span class="value"><b id="itemsBalancePayable"></b></span>
+      </div>
+      <div class="calc-row" id="itemsPartExchangeNoteRow" style="display:none;">
+        <span class="label"></span>
+        <span class="value fs-12 text-muted-sm text-right">
+          GST is charged on the full &#8377;<span id="itemsPartExchangeGross"></span>.
+          Any cash payment entered below reduces this further.
+        </span>
+      </div>
       <!-- Both figures, on an invoice billed abroad: what the buyer pays and
            what the return reports. Hidden on every rupee invoice, so the
            summary above is untouched for domestic work. -->
@@ -1415,6 +1437,41 @@ function computeInvoiceRollups() {
     exchangeRow.style.display = exchangeCredit > 0 ? '' : 'none';
   }
   set('itemsExchangeCredit', '-' + formatNum(exchangeCredit));
+
+  // ── The old machine as PART PAYMENT ──
+  //
+  // Nothing above this line moved. Under record_only the Grand Total is the
+  // full value of the supply and the GST is charged on it, because part
+  // exchange is consideration not wholly in money (Rule 27). What the
+  // customer still has to hand over IS smaller, and these rows are the only
+  // place on this screen that says so.
+  //
+  // Under net_of_exchange the value has already come off the taxable base
+  // above, so it must not be subtracted a second time here.
+  const txt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  const show = (id, on) => {
+    const el = document.getElementById(id);
+    // Guarded like itemsExchangeRow above: this runs headless in the
+    // export-currency tests against a stubbed document.
+    if (el && el.style) el.style.display = on ? '' : 'none';
+  };
+  let partExchange = 0;
+  if (globalThis.GST_RETURN_ADJUSTMENT_TREATMENT !== 'net_of_exchange'
+      && typeof collectReturnAdjustments === 'function') {
+    try {
+      partExchange = round2((collectReturnAdjustments() || [])
+        .reduce((s, a) => s + (+(a && a.return_value) || 0), 0));
+    } catch { partExchange = 0; }
+  }
+  const hasPartExchange = partExchange > 0;
+  show('itemsPartExchangeRow', hasPartExchange);
+  show('itemsBalancePayableRow', hasPartExchange);
+  show('itemsPartExchangeNoteRow', hasPartExchange);
+  if (hasPartExchange) {
+    txt('itemsPartExchangeValue', '-' + formatNum(partExchange));
+    txt('itemsBalancePayable', formatNum(round2(Math.max(0, grandTotal - partExchange))));
+    txt('itemsPartExchangeGross', formatNum(grandTotal));
+  }
 
   set('itemsSubtotal', formatNum(taxable));
   set('itemsGstAmt', formatNum(gstAmt));

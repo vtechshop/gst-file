@@ -196,3 +196,76 @@ test('XP12 the screen tells the user both halves of the truth', () => {
   assert.match(ENTRY, /GST is still charged on the full value/,
     'and must still say the tax does not');
 });
+
+// ── The screen ───────────────────────────────────────────────────────────
+//
+// The ledger half of this feature was invisible: the totals panel showed
+// Grand Total 75,000 and said nothing about the machine just recorded, so
+// the screen looked like it had ignored it. These pin the rows that say so.
+
+const ITEMS_JS = fs.readFileSync(
+  path.resolve(SERVER_ROOT, '..', 'client', 'js', 'pages', 'invoice-items.js'), 'utf8');
+const ENTRY_JS = fs.readFileSync(
+  path.resolve(SERVER_ROOT, '..', 'client', 'js', 'pages', 'invoice-entry.js'), 'utf8');
+
+test('XP13 the totals panel carries the part-payment rows', () => {
+  for (const id of ['itemsPartExchangeRow', 'itemsPartExchangeValue',
+    'itemsBalancePayableRow', 'itemsBalancePayable']) {
+    assert.ok(ITEMS_JS.includes('id="' + id + '"'), id + ' must exist in the markup');
+    assert.ok(ITEMS_JS.includes("'" + id + "'"), id + ' must be filled by the rollup');
+  }
+  assert.match(ITEMS_JS, /Less: Old Machine Received/);
+  assert.match(ITEMS_JS, /Payable After Exchange/);
+  // Named for what it actually is. It is the Grand Total less the machine,
+  // BEFORE any cash payment entered on the same screen, so calling it the
+  // balance would be wrong on an invoice that has both.
+  assert.ok(!ITEMS_JS.includes('<span class="label">Balance Payable</span>'),
+    'the row must not claim to be the final balance');
+});
+
+test('XP14 Payable After Exchange is the Grand Total minus the machine, and never negative', () => {
+  assert.match(ITEMS_JS,
+    /txt\('itemsBalancePayable', formatNum\(round2\(Math\.max\(0, grandTotal - partExchange\)\)\)\)/,
+    'balance payable must be grandTotal - partExchange, floored at zero');
+});
+
+test('XP15 the Grand Total itself is never reduced', () => {
+  // The row above Payable After Exchange is the value the GST is charged on and
+  // the figure that goes to the department. It must be written from the
+  // rollup's own grandTotal, untouched by the trade-in.
+  assert.match(ITEMS_JS, /set\('itemsGrandTotal', formatNum\(grandTotal\)\)/,
+    'Grand Total must come straight from the rollup');
+  assert.doesNotMatch(ITEMS_JS, /grandTotal\s*-=/, 'nothing may subtract from grandTotal');
+  assert.doesNotMatch(ITEMS_JS, /grandTotal = .*partExchange/,
+    'grandTotal must never be redefined in terms of the trade-in');
+});
+
+test('XP16 under net_of_exchange the machine is NOT shown as part payment', () => {
+  // There it has already come off the taxable value above. Showing it again
+  // as part payment would subtract the same machine twice on one screen.
+  assert.match(ITEMS_JS,
+    /GST_RETURN_ADJUSTMENT_TREATMENT !== 'net_of_exchange'[\s\S]{0,120}collectReturnAdjustments/,
+    'the part-payment figure may only be computed under record_only');
+});
+
+test('XP17 typing, adding, removing or switching off a machine refreshes the totals', () => {
+  // Every path through renderReturnAdjSummary must refresh, including the
+  // one that CLEARS the trade-in - that is the branch which has to hide the
+  // rows again.
+  const fn = ENTRY_JS.slice(ENTRY_JS.indexOf('function renderReturnAdjSummary'));
+  const body = fn.slice(0, fn.indexOf('\n}'));
+  assert.match(body, /const refreshTotals = \(\) =>/, 'a single refresh helper');
+  const calls = (body.match(/refreshTotals\(\)/g) || []).length;
+  assert.ok(calls >= 3,
+    'every exit from renderReturnAdjSummary must refresh the totals, found ' + calls);
+  assert.match(body, /box\.textContent = '';\s*\n\s*refreshTotals\(\);/,
+    'the branch that clears the trade-in must refresh too, or the rows never hide');
+});
+
+test('XP18 the cache keys moved with both changed scripts', () => {
+  const html = fs.readFileSync(path.resolve(SERVER_ROOT, '..', 'invoice.html'), 'utf8');
+  assert.match(html, /invoice-items\.js\?v=54/, 'invoice-items.js changed, so its key moved');
+  assert.match(html, /invoice-entry\.js\?v=50/, 'invoice-entry.js changed, so its key moved');
+  const mirror = fs.readFileSync(path.resolve(SERVER_ROOT, 'public', 'invoice.html'), 'utf8');
+  assert.strictEqual(html, mirror, 'the mirror cannot disagree with the page');
+});

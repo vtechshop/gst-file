@@ -2087,8 +2087,23 @@ function renderReturnAdjSummary() {
   const box = document.getElementById('returnAdjSummary');
   const err = document.getElementById('returnAdjError');
   if (err) err.textContent = returnAdjEnabled() ? (returnAdjustmentsProblem() || '') : '';
-  if (!box) return;
-  if (!returnAdjEnabled() || !returnAdjRows.length) { box.textContent = ''; return; }
+  // The totals panel shows the machine as part payment — Less: Old Machine
+  // Received, and Balance Payable — so every path through this function has
+  // to refresh it: typing a value, adding a machine, removing one, and
+  // switching the whole section off. Called on the way out of each branch
+  // below rather than at one of them, because the branch that CLEARS the
+  // trade-in is exactly the one that must hide those rows again.
+  //
+  // computeInvoiceRollups() never calls back into here, so this cannot loop.
+  const refreshTotals = () => {
+    if (typeof computeInvoiceRollups === 'function') computeInvoiceRollups();
+  };
+  if (!box) { refreshTotals(); return; }
+  if (!returnAdjEnabled() || !returnAdjRows.length) {
+    box.textContent = '';
+    refreshTotals();
+    return;
+  }
   const total = (typeof adjustmentTotal === 'function')
     ? adjustmentTotal(returnAdjRows)
     : returnAdjRows.reduce((s, r) => s + (+r.return_value || 0), 0);
@@ -2101,6 +2116,7 @@ function renderReturnAdjSummary() {
     + ' <span class="fw-400 text-gray-mid">— on Save this is recorded as part payment, '
     + 'so the balance due drops by &#8377;' + Number(total).toFixed(2)
     + '. GST is still charged on the full value of the new machine.</span>';
+  refreshTotals();
 }
 
 // Returns an error string, or '' when every captured row is fine. Mirrors

@@ -378,8 +378,8 @@ test('SPB22 a full payment is validated before the invoice is written', () => {
 test('SPB23 the cache key moved with the script, root and mirror', () => {
   for (const [where, html] of [['invoice.html', INV_HTML],
     ['the mirror', rd('server', 'public', 'invoice.html')]]) {
-    assert.ok(html.includes('client/js/pages/invoice-entry.js?v=49'),
-      where + ' must serve invoice-entry.js at v=49');
+    assert.ok(html.includes('client/js/pages/invoice-entry.js?v=50'),
+      where + ' must serve invoice-entry.js at v=50');
   }
   assert.strictEqual(INV_JS, rd('server', 'public', 'client', 'js', 'pages', 'invoice-entry.js'),
     'the mirrored script must be byte identical');
