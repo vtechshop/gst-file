@@ -361,9 +361,11 @@ test('NX22 the route proves the credit really came off the line', () => {
 });
 
 test('NX23 a browser with a stale apiClient fails SAFE, never wrong', () => {
-  // apiClient.js is loaded by 45 pages, five of which carry pending Asset
-  // Register Phase 2 edits, so its cache key is deliberately NOT bumped
-  // by this change. The consequence is checked here rather than assumed.
+  // apiClient.js is loaded by 45 pages and its key is now bumped on all
+  // of them, so a browser that has visited since will hold the new file.
+  // That does not make this test moot: a browser can still be holding the
+  // old file from before the bump, or serving it from a proxy, and the
+  // consequence is checked here rather than assumed.
   //
   // A stale apiClient never sets the global, so the invoice screen reads
   // undefined -> record_only -> deducts nothing. Under the production
@@ -376,8 +378,9 @@ test('NX23 a browser with a stale apiClient fails SAFE, never wrong', () => {
     'the page must treat anything but the exact value as record_only');
   assert.ok(/if \(treatment !== 'net_of_exchange'\) return \{\};/.test(ITEMS),
     'record_only must allocate nothing at all');
-  // WHOEVER ENABLES net_of_exchange must bump apiClient.js on all 45
-  // pages in the same change. This test is the reminder.
+  // The bump above is what shortens that window, not what closes it. The
+  // refusal below is what makes a stale client safe, and it is the part
+  // that must never be removed.
   assert.ok(/return_adjustment_line_mismatch/.test(ROUTE),
     'the refusal that makes a stale client safe must exist');
 });
