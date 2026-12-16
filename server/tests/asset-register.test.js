@@ -289,9 +289,15 @@ test('AS10 only the two Phase 1 statuses may be set, and the rest name their pha
 });
 
 test('AS11 the columns a later phase owns are refused with that phase named', async () => {
+  // Phase 2 arrived, so the four capitalisation columns no longer name a
+  // phase - they name the way in. They are still refused here, and that
+  // is the point: set from this endpoint they would claim a purchase the
+  // stock never left. Only the capitalisation endpoints write them, where
+  // the asset, the movement and the serial are settled together.
   const uuid = require('crypto').randomUUID();
-  for (const [col, phase] of [['purchase_id', /Phase 2/], ['purchase_item_id', /Phase 2/],
-    ['product_id', /Phase 2/], ['serial_id', /Phase 2/], ['assigned_employee_id', /Phase 6/]]) {
+  for (const [col, phase] of [['purchase_id', /capitalising it/], ['purchase_item_id', /capitalising it/],
+    ['product_id', /capitalising it/], ['serial_id', /capitalising it/],
+    ['assigned_employee_id', /Phase 6/]]) {
     const r = await api('POST', '/api/assets', { body: { name: 'Early', [col]: uuid } });
     assert.equal(r.status, 400, col);
     assert.match(msg(r), phase, col + ': ' + msg(r));

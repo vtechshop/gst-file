@@ -340,6 +340,17 @@ test('BAS14 Purchase List records which account a payment came from', () => {
 test('BAS15 every page serves the changed assets at their new keys', () => {
   // An asset is cached by its ?v= and only that, so a changed shared file
   // that keeps its key is served stale to everyone who has visited before.
+  //
+  // These numbers are a FLOOR, not an equality. They record the key each
+  // asset had to reach when this change shipped; a later change to the
+  // same file must bump it again, and freezing the number here would make
+  // that legitimate bump fail in this suite, which is about bank accounts
+  // and has no opinion about it. (It did: Phase 2 of the Asset Register
+  // took purchase-list.js to v=35 and this test failed on the 34.)
+  //
+  // What is still exact is the part that actually breaks production: every
+  // page must agree with every other page on the key, and the mirror in
+  // server/public must serve the same key as the page at the root.
   const expected = {
     'shared/access-modules.js': 5,
     'client/js/core/access.js': 4,
@@ -350,16 +361,25 @@ test('BAS15 every page serves the changed assets at their new keys', () => {
     'client/js/pages/purchase-order-entry.js': 2
   };
   const seen = {};
+  const atKey = {};
   for (const file of HTML_FILES) {
     const html = rd(file);
-    for (const [asset, want] of Object.entries(expected)) {
+    for (const [asset, floor] of Object.entries(expected)) {
       const m = new RegExp(asset.replace(/[.]/g, '\\.') + '\\?v=(\\d+)').exec(html);
       if (!m) continue;
+      const key = Number(m[1]);
       seen[asset] = (seen[asset] || 0) + 1;
-      assert.strictEqual(Number(m[1]), want, file + ' must serve ' + asset + ' at v=' + want);
-      // The mirror cannot disagree with the page.
+      assert.ok(key >= floor,
+        file + ' must serve ' + asset + ' at v=' + floor + ' or later, not v=' + key);
+      // Every page has to agree. One page left on an older key is a browser
+      // holding two different copies of the same file.
+      if (atKey[asset] === undefined) atKey[asset] = key;
+      assert.strictEqual(key, atKey[asset],
+        file + ' serves ' + asset + ' at v=' + key + ' while another page serves v=' + atKey[asset]);
+      // And the mirror cannot disagree with the page it mirrors.
       const mirror = rd('server', 'public', file);
-      assert.ok(mirror.includes(asset + '?v=' + want), 'server/public/' + file + ' must match');
+      assert.ok(mirror.includes(asset + '?v=' + key),
+        'server/public/' + file + ' must serve ' + asset + ' at v=' + key + ' too');
     }
   }
   // 44 since the Asset Register added assets.html and asset.html, and the

@@ -17,7 +17,7 @@
   <script src="client/js/utilities/utils.js?v=36"></script>
   <script src="client/js/core/search.js?v=29"></script>
   <script src="client/js/pages/profile.js?v=43"></script>
-  <script src="client/js/pages/asset-detail.js?v=2"></script>
+  <script src="client/js/pages/asset-detail.js?v=3"></script>
 
   <style>
     /* Page-scoped: the detail cards and the audit trail. Colours come from
@@ -42,6 +42,11 @@
     .ad-when { font-size: 12px; color: var(--text-muted); }
     .ad-change { font-size: 13px; margin-top: 4px; }
     .ad-change code { font-size: 12px; }
+    /* The Source card. Shown only for a capitalised asset, so its own
+       styles live here rather than being forced on every card. */
+    .ad-source-note { font-size: 13px; color: var(--text-muted); margin: 0 0 12px; }
+    .ad-itc { display: inline-flex; align-items: center; gap: 6px; }
+    .ad-hint { margin-left: 10px; }
   </style>
 </head>
 <body>
@@ -182,6 +187,51 @@
             <p class="text-muted-sm mt-16 mb-0"><i class="fas fa-info-circle"></i>
               Depreciation and current book value are computed in Phase 3. Nothing on this
               page is posted to accounting.</p>
+          </div>
+        </div>
+
+        <!-- Where this asset came from. Hidden for a hand-typed asset,
+             which has no provenance to show, and revealed by
+             asset-detail.js only when capitalised_from is set. -->
+        <div class="card mb-20 d-none" id="adSourceCard">
+          <div class="card-header"><h2><i class="fas fa-link"></i> Where it came from</h2></div>
+          <div class="card-body">
+            <p class="ad-source-note" id="adSourceNote"></p>
+            <div class="ad-grid">
+              <div class="ad-field"><span class="ad-label">Capitalised from</span>
+                <span class="ad-value" id="adfCapFrom"></span></div>
+              <div class="ad-field"><span class="ad-label">Purchase bill</span>
+                <span class="ad-value" id="adfSourceBill"></span></div>
+              <div class="ad-field"><span class="ad-label">Bill date</span>
+                <span class="ad-value" id="adfSourceBillDate"></span></div>
+              <div class="ad-field"><span class="ad-label">Product</span>
+                <span class="ad-value" id="adfSourceProduct"></span></div>
+              <div class="ad-field"><span class="ad-label">Unit taken</span>
+                <span class="ad-value" id="adfSourceSerial"></span></div>
+              <div class="ad-field"><span class="ad-label">Taxable value</span>
+                <span class="ad-value ad-num" id="adfTaxable"></span></div>
+              <div class="ad-field"><span class="ad-label">GST</span>
+                <span class="ad-value ad-num" id="adfGst"></span></div>
+              <div class="ad-field"><span class="ad-label">ITC treatment</span>
+                <span class="ad-value" id="adfItc"></span></div>
+              <div class="ad-field"><span class="ad-label">ITC claimed in</span>
+                <span class="ad-value" id="adfItcPeriod"></span></div>
+              <div class="ad-field"><span class="ad-label">Intended use</span>
+                <span class="ad-value" id="adfIntendedUse"></span></div>
+              <div class="ad-field"><span class="ad-label">Capitalised on</span>
+                <span class="ad-value" id="adfCapAt"></span></div>
+              <div class="ad-field"><span class="ad-label">Capitalised by</span>
+                <span class="ad-value" id="adfCapBy"></span></div>
+            </div>
+            <div id="adItcNoteWrap" class="d-none mt-16">
+              <span class="ad-label">Note for the CA</span>
+              <span class="ad-value" id="adfItcNote"></span>
+            </div>
+            <div class="mt-16 d-none" id="adReverseWrap">
+              <button type="button" class="btn btn-danger btn-sm" onclick="adReverse()">
+                <i class="fas fa-rotate-left"></i> Reverse capitalisation</button>
+              <span class="text-muted-sm ad-hint" id="adReverseHint"></span>
+            </div>
           </div>
         </div>
 

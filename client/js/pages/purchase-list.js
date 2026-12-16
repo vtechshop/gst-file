@@ -89,6 +89,29 @@ function applyPurchListFilters() {
   renderPurchListTable(filtered);
 }
 
+// The way in to capitalising a bill (Asset Register, Phase 2). A LINK,
+// not a modal: the capitalisation form already exists on assets.html,
+// where it belongs with the register's own rules and pickers, and a
+// second copy of it here would be a second place for those rules to
+// drift. assets.js reads ?capitalise=<id> and opens the form with this
+// bill already chosen.
+//
+// Gated on the ASSET permission, not the purchase one. Someone who can
+// see bills is not thereby entitled to file company assets, and an
+// employee who cannot reach the register must not be shown a button
+// that lands them on a page they will be refused.
+//
+// Nothing about the bill is changed by following it. Capitalising writes
+// an asset and a stock movement; the purchase is left exactly as it is.
+function purchCapitaliseBtn(id) {
+  const may = typeof canAccess === 'function' ? canAccess('assets', 'create') : true;
+  if (!may) return '';
+  return '<a class="btn btn-secondary btn-sm btn-icon"'
+    + ' href="assets.html?capitalise=' + encodeURIComponent(id) + '"'
+    + ' title="Capitalise a line of this bill as a company asset">'
+    + '<i class="fas fa-boxes-packing"></i></a>';
+}
+
 function renderPurchListTable(data) {
   const tbody = document.getElementById('purchListTableBody');
   const tfoot = document.getElementById('purchListTableTotal');
@@ -125,6 +148,7 @@ function renderPurchListTable(data) {
       <td>
         <div class="action-btns">
           <a class="btn btn-secondary btn-sm btn-icon" href="purchases.html?id=${r.id}" title="Edit"><i class="fas fa-edit"></i></a>
+          ${purchCapitaliseBtn(r.id)}
           <button type="button" class="btn btn-danger btn-sm btn-icon" onclick="downloadPurchasePDF('${r.id}')" title="Download PDF"><i class="fas fa-file-pdf"></i></button>
           <button type="button" class="btn btn-secondary btn-sm btn-icon" onclick="printPurchase('${r.id}')" title="Print"><i class="fas fa-print"></i></button>
           <button type="button" class="btn btn-danger btn-sm btn-icon" onclick="deletePurchaseFromList('${r.id}')" title="Delete"><i class="fas fa-trash"></i></button>

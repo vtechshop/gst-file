@@ -29,10 +29,10 @@ const { randomUUID } = require('crypto');
 // SCRAPPED is terminal. A scrapped unit does not come back, cannot be
 // sold, moved or repaired, and there is no transition out of it — which is
 // the point of recording it.
-const SERIAL_STATUSES = ['AVAILABLE', 'SOLD', 'RETURNED', 'RETURNED_TO_SUPPLIER', 'DAMAGED', 'SCRAPPED'];
+const SERIAL_STATUSES = ['AVAILABLE', 'SOLD', 'RETURNED', 'RETURNED_TO_SUPPLIER', 'DAMAGED', 'SCRAPPED', 'IN_USE'];
 
 const SERIAL_TRANSITIONS = {
-  AVAILABLE: ['SOLD', 'DAMAGED', 'RETURNED_TO_SUPPLIER'],
+  AVAILABLE: ['SOLD', 'DAMAGED', 'RETURNED_TO_SUPPLIER', 'IN_USE'],
   SOLD: ['RETURNED', 'AVAILABLE'],      // AVAILABLE only by reversing the sale
   RETURNED: ['AVAILABLE', 'DAMAGED'],   // the inspection decision
   DAMAGED: ['SCRAPPED', 'AVAILABLE', 'RETURNED_TO_SUPPLIER'],
@@ -40,7 +40,12 @@ const SERIAL_TRANSITIONS = {
   // only way out is reversing the purchase return that sent it, which the
   // return's own code does - never a hand-set status.
   RETURNED_TO_SUPPLIER: [],
-  SCRAPPED: []
+  SCRAPPED: [],
+  // In the company's own hands, recorded in the Asset Register. The only
+  // way out is reversing the capitalisation that put it there, exactly as
+  // SOLD's only way out is reversing the sale. transitionSerial refuses
+  // both directions by hand so the status screen cannot reach them.
+  IN_USE: ['AVAILABLE']
 };
 
 // Which states a unit is physically in stock in. AVAILABLE is the only one
@@ -258,6 +263,69 @@ async function unsellSerials(client, userId, serialRows, { locationId = null } =
   return serialRows.length;
 }
 
+// ── Capitalising: the unit leaves stock into the company's own hands ──
+//
+// The mirror of sellSerials, and deliberately shaped like it: a unit
+// stops being stock, so one function owns the check and the write and
+// the caller's transaction owns the rollback. It takes serial IDS rather
+// than text, because the person capitalising picks units off a list of
+// what the bill brought in - there is no scanner in this flow.
+//
+// location_id is NOT cleared, unlike a sale. The machine is still
+// somewhere, and the asset records where; keeping it leaves the unit's
+// history readable. It is safe because reconcileSerials does not count
+// IN_USE as held - the CONSUMPTION movement already took the quantity
+// out of the balance, and counting it in both places is exactly the
+// double-count the exclusion prevents.
+async function capitaliseSerials(client, userId, serialIds, { productId = null, locationId = null } = {}) {
+  if (!serialIds.length) return [];
+  const found = await lockSerials(client, userId, serialIds);
+  const rows = [];
+
+  for (const id of serialIds) {
+    const row = found.get(id);
+    // Not this tenant's, or not a serial at all - one answer for both, so
+    // the endpoint never reveals that another tenant holds it.
+    if (!row) throw bad('That serial was not found in your inventory.', 404, 'serial_not_found');
+    if (productId && row.product_id !== productId) {
+      throw bad(`Serial "${row.serial_no}" belongs to a different product.`, 409, 'serial_wrong_product');
+    }
+    if (row.status !== SELLABLE_STATUS) {
+      throw bad(
+        row.status === 'IN_USE'
+          ? `Serial "${row.serial_no}" is already in use and recorded in the Asset Register.`
+          : `Serial "${row.serial_no}" is ${row.status.toLowerCase()} and cannot be put to use.`,
+        409, row.status === 'IN_USE' ? 'serial_already_capitalised' : 'serial_not_available');
+    }
+    if (locationId && row.location_id && row.location_id !== locationId) {
+      throw bad(`Serial "${row.serial_no}" is held at another location.`, 409, 'serial_wrong_location');
+    }
+    rows.push(row);
+  }
+
+  for (const row of rows) {
+    await client.query(
+      `UPDATE stock_serials SET status = 'IN_USE', updated_at = NOW()
+        WHERE id = $1 AND user_id = $2`, [row.id, userId]);
+  }
+  return rows;
+}
+
+// Reversing a capitalisation. Only a unit still IN_USE is given back: one
+// that has moved on since is not this reversal's to touch, the same rule
+// unsellSerials applies to a unit that is no longer SOLD.
+async function releaseCapitalisedSerials(client, userId, serialRows) {
+  let n = 0;
+  for (const row of serialRows) {
+    if (row.status !== 'IN_USE') continue;
+    await client.query(
+      `UPDATE stock_serials SET status = 'AVAILABLE', updated_at = NOW()
+        WHERE id = $1 AND user_id = $2`, [row.id, userId]);
+    n += 1;
+  }
+  return n;
+}
+
 // ── Everything a document currently owns ──────────────────────────────
 const serialsReceivedBy = async (client, userId, sourceType, sourceId) => (await client.query(
   `SELECT * FROM stock_serials
@@ -296,6 +364,16 @@ async function transitionSerial(client, userId, serialId, nextStatus, { reason =
   }
   if (row.status === 'SOLD' && nextStatus === 'AVAILABLE') {
     throw bad('A sold serial returns to stock through a sales return, not by setting its state.', 409);
+  }
+  // Capitalising and reversing it belong to the Asset Register, for the
+  // same reason selling belongs to the invoice: both move quantity and
+  // write a record that has to roll back with them. Reachable from here,
+  // they would change a status with no movement behind it.
+  if (nextStatus === 'IN_USE') {
+    throw bad('A serial is put to use by capitalising it into the Asset Register, not by setting its state.', 409);
+  }
+  if (row.status === 'IN_USE' && nextStatus === 'AVAILABLE') {
+    throw bad('A unit in use returns to stock by reversing its capitalisation in the Asset Register, not by setting its state.', 409);
   }
 
   const { rows } = await client.query(
@@ -460,6 +538,14 @@ async function reconcileSerials(client, userId, { productId = null } = {}) {
        -- AVAILABLE and RETURNED are on the shelf and in the balance.
        -- SOLD has left, SCRAPPED is gone, and DAMAGED is still physically
        -- present, so it is counted too.
+       --
+       -- IN_USE MUST NEVER BE ADDED HERE. A capitalised unit left stock
+       -- and its CONSUMPTION movement already took the quantity out of
+       -- the balance. Counting it as held would compare a balance that
+       -- excludes it against a serial count that includes it, and report
+       -- every capitalised unit as an imbalance for ever. A static test
+       -- pins its absence; if you came here to "fix" a reconciliation
+       -- report, the bug is elsewhere.
        SELECT s.product_id, s.location_id, COUNT(*)::int AS units
          FROM stock_serials s JOIN tracked t ON t.id = s.product_id
         WHERE s.user_id = $1 AND s.status IN ('AVAILABLE','RETURNED','DAMAGED')
@@ -501,6 +587,8 @@ module.exports = {
   releaseReceivedSerials,
   sellSerials,
   unsellSerials,
+  capitaliseSerials,
+  releaseCapitalisedSerials,
   serialsReceivedBy,
   serialsSoldBy,
   transitionSerial,

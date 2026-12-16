@@ -1340,8 +1340,12 @@ CREATE TABLE IF NOT EXISTS stock_serials (
   user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
   product_id UUID NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
   serial_no TEXT NOT NULL CHECK (btrim(serial_no) <> ''),
+  -- IN_USE (Phase 2): the unit left the shelf into the company's own
+  -- hands and is recorded in the Asset Register. Not sellable - and it
+  -- must never be counted as on-the-shelf by reconcileSerials, because
+  -- the CONSUMPTION movement already took it out of the balance.
   status TEXT NOT NULL DEFAULT 'AVAILABLE'
-    CHECK (status IN ('AVAILABLE','SOLD','RETURNED','RETURNED_TO_SUPPLIER','DAMAGED','SCRAPPED')),
+    CHECK (status IN ('AVAILABLE','SOLD','RETURNED','RETURNED_TO_SUPPLIER','DAMAGED','SCRAPPED','IN_USE')),
   location_id UUID REFERENCES stock_locations(id) ON DELETE SET NULL,
   source_type TEXT,
   source_id UUID,
@@ -2684,6 +2688,38 @@ CREATE TABLE IF NOT EXISTS assets (
   -- nothing writes the column, so every value is NULL when it arrives.
   assigned_employee_id UUID,
 
+  -- ── Phase 2: where this asset came from ──
+  -- 'purchase' (capitalised off a bill), 'stock' (issued for company use
+  -- out of inventory), NULL for one typed in by hand.
+  capitalised_from TEXT,
+  capitalised_at TIMESTAMPTZ,
+  -- The PERSON who capitalised it; user_id stays the company.
+  capitalised_by UUID REFERENCES users(id) ON DELETE SET NULL,
+  -- The stable identity of a capitalised purchase line. NOT
+  -- purchase_item_id: saving a purchase deletes and re-inserts every
+  -- line, and purchase_item_id is ON DELETE SET NULL, so an ordinary
+  -- edit would cut the asset loose from its line. Built from the
+  -- purchase, the product and the line's position among that product's
+  -- lines, the way warranty-sync.js identifies an invoice line.
+  purchase_line_key TEXT,
+  -- The CONSUMPTION movement the capitalisation wrote. A convenience:
+  -- that movement already carries source_type='asset' and source_id.
+  stock_movement_id UUID REFERENCES stock_movements(id) ON DELETE SET NULL,
+  -- Read off the purchase line, never retyped. Three numbers and not
+  -- one, because the cost that enters the Income Tax WDV block depends
+  -- on whether the GST was claimed as ITC.
+  purchase_taxable_value DECIMAL(15,2),
+  purchase_gst_percentage DECIMAL(5,2),
+  purchase_gst_amount DECIMAL(15,2),
+  -- The tax position, RECORDED and never decided by the application.
+  -- Phase 2 reverses no credit and changes no return. The CHECK pinning
+  -- the permitted values of itc_treatment is deliberately absent until
+  -- the CA settles the vocabulary; the API validates it meanwhile.
+  itc_treatment TEXT,
+  itc_claimed_period TEXT,
+  intended_use TEXT,
+  itc_note TEXT,
+
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW(),
 
@@ -2691,6 +2727,19 @@ CREATE TABLE IF NOT EXISTS assets (
     CHECK (status IN ('active','idle','under_repair','transferred','disposed')),
   CONSTRAINT assets_purchase_cost_nonneg
     CHECK (purchase_cost >= 0),
+  CONSTRAINT assets_capitalised_from_values
+    CHECK (capitalised_from IS NULL OR capitalised_from IN ('purchase','stock')),
+  -- Rules 42 and 43 turn on USE, not on the accounting classification.
+  CONSTRAINT assets_intended_use_values
+    CHECK (intended_use IS NULL OR intended_use IN
+      ('wholly_taxable','mixed','exempt','non_business')),
+  -- 'YYYY-MM', the tax period the original credit was claimed in.
+  CONSTRAINT assets_itc_period_shape
+    CHECK (itc_claimed_period IS NULL OR itc_claimed_period ~ '^[0-9]{4}-[0-9]{2}$'),
+  CONSTRAINT assets_purchase_tax_nonneg
+    CHECK ((purchase_taxable_value  IS NULL OR purchase_taxable_value  >= 0)
+       AND (purchase_gst_amount     IS NULL OR purchase_gst_amount     >= 0)
+       AND (purchase_gst_percentage IS NULL OR purchase_gst_percentage >= 0)),
   -- An asset cannot be put to use before it was bought: Phase 3 counts
   -- days from in_service_date and a date before the purchase would make
   -- that count meaningless.
@@ -2719,6 +2768,20 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_assets_number
 CREATE UNIQUE INDEX IF NOT EXISTS uq_assets_tag
   ON assets (user_id, upper(btrim(asset_tag)))
   WHERE asset_tag IS NOT NULL;
+
+-- Phase 2's duplicate guards. Both partial, because both columns are
+-- NULL on every hand-typed asset and a plain unique index would then
+-- allow exactly one of those per company. In the database and not only
+-- in the endpoint, so two people capitalising the same unit at the same
+-- moment have it settled at COMMIT: one wins, the other gets a 409.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_assets_serial
+  ON assets (user_id, serial_id) WHERE serial_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_assets_purchase_line
+  ON assets (user_id, purchase_line_key) WHERE purchase_line_key IS NOT NULL;
+-- "What was capitalised, and when" - the ITC review report's own query.
+CREATE INDEX IF NOT EXISTS idx_assets_capitalised
+  ON assets (user_id, capitalised_from, capitalised_at)
+  WHERE capitalised_from IS NOT NULL;
 
 DROP TRIGGER IF EXISTS assets_upd ON assets;
 CREATE TRIGGER assets_upd BEFORE UPDATE ON assets

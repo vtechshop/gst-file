@@ -155,6 +155,144 @@ function renderAssetDetail() {
 
   const mayEdit = typeof canAccess === 'function' ? canAccess('assets', 'edit') : true;
   if (mayEdit) adEl('adEditBtn')?.classList.remove('d-none');
+
+  renderAssetSource();
+}
+
+// ── Where it came from ───────────────────────────────────────────────
+//
+// The provenance of a capitalised asset, in words. Shown ONLY when
+// capitalised_from is set: a hand-typed asset has no bill, no product
+// and no unit behind it, and a card full of dashes would invite the
+// reader to believe the link exists and is simply empty.
+//
+// None of these figures is re-derived here. purchase_taxable_value,
+// purchase_gst_amount and the ITC fields were written once, at the
+// moment of capitalisation, from the purchase line as it then stood.
+// That is the point of storing them: a bill edited afterwards must not
+// silently rewrite what this asset says it was capitalised at.
+const AD_CAP_FROM_LABEL = {
+  purchase: 'A purchase bill',
+  stock: 'Issued out of stock'
+};
+// The same five words the API accepts (ITC_TREATMENTS in
+// routes/assets.js) and the same four uses (INTENDED_USES), spelled as a
+// person would read them. The vocabulary is validated on the server and
+// is still before the CA, so this map is kept deliberately thin: an
+// unknown value falls through to the stored word rather than being
+// silently relabelled.
+const AD_ITC_LABEL = {
+  claimed_as_input: 'ITC claimed as an input',
+  claimed_as_capital_goods: 'ITC claimed as capital goods',
+  not_claimed_gst_in_cost: 'Not claimed — GST added to the cost',
+  blocked_17_5: 'Blocked under s.17(5)',
+  for_review: 'Still to be reviewed'
+};
+const AD_USE_LABEL = {
+  wholly_taxable: 'Wholly for taxable supplies',
+  mixed: 'Taxable and exempt (Rule 43)',
+  exempt: 'Exempt supplies',
+  non_business: 'Non-business / personal'
+};
+
+function renderAssetSource() {
+  const a = adAsset;
+  const card = adEl('adSourceCard');
+  if (!card || !a) return;
+  if (!a.capitalised_from) { card.classList.add('d-none'); return; }
+  card.classList.remove('d-none');
+
+  const fromStock = a.capitalised_from === 'stock';
+  adText('adSourceNote', fromStock
+    ? 'This asset was issued out of inventory for the company’s own use. '
+      + 'The quantity left stock as a consumption movement; the figures below are '
+      + 'the ones recorded at that moment and are not re-read from the bill.'
+    : 'This asset was capitalised off a purchase bill. The figures below are the '
+      + 'ones recorded at that moment and are not re-read from the bill, so '
+      + 'editing the purchase later cannot change what this asset says it cost.');
+
+  adText('adfCapFrom', AD_CAP_FROM_LABEL[a.capitalised_from] || a.capitalised_from);
+  // The bill number links back to the purchase it came from when there is
+  // one. purchase_id is ON DELETE SET NULL, so a deleted bill leaves the
+  // asset standing with its figures intact and nothing to link to - which
+  // is why the link is drawn from the id and not from the number.
+  const billEl = adEl('adfSourceBill');
+  if (billEl) {
+    billEl.innerHTML = a.purchase_number
+      ? (a.purchase_id
+        ? '<a href="purchases.html?id=' + encodeURIComponent(a.purchase_id) + '">'
+          + adEsc(a.purchase_number) + '</a>'
+        : adEsc(a.purchase_number))
+      : '<span class="text-muted">—</span>';
+  }
+  adText('adfSourceBillDate', adDay(a.source_bill_date) ? adShowDate(a.source_bill_date) : '');
+  adText('adfSourceProduct', a.product_name);
+  // The unit that left the shelf. A serialised product names the serial;
+  // a counted one has no unit identity, and says so rather than leaving
+  // a dash a reader would read as missing data.
+  adText('adfSourceSerial', a.serial_no
+    ? a.serial_no + (a.serial_status === 'IN_USE' ? '' : ' (' + String(a.serial_status || '').toLowerCase() + ')')
+    : (a.product_name ? 'Counted stock — no serial' : ''));
+
+  adText('adfTaxable', a.purchase_taxable_value == null ? '' : adMoney(a.purchase_taxable_value));
+  const gstPct = a.purchase_gst_percentage;
+  adText('adfGst', a.purchase_gst_amount == null
+    ? ''
+    : adMoney(a.purchase_gst_amount) + (gstPct == null ? '' : ' (' + Number(gstPct) + '%)'));
+
+  adText('adfItc', AD_ITC_LABEL[a.itc_treatment] || a.itc_treatment);
+  adText('adfItcPeriod', a.itc_claimed_period);
+  adText('adfIntendedUse', AD_USE_LABEL[a.intended_use] || a.intended_use);
+  adText('adfCapAt', a.capitalised_at ? new Date(a.capitalised_at).toLocaleString() : '');
+  adText('adfCapBy', a.capitalised_by_name);
+
+  const noteWrap = adEl('adItcNoteWrap');
+  if (noteWrap) {
+    if (a.itc_note) { noteWrap.classList.remove('d-none'); adText('adfItcNote', a.itc_note); }
+    else noteWrap.classList.add('d-none');
+  }
+
+  // Reversal is the DELETE permission, not the edit one, because that is
+  // literally what it does: the asset row goes, the stock comes back and
+  // a unit in use returns to the shelf, in one transaction on the server.
+  const mayDelete = typeof canAccess === 'function' ? canAccess('assets', 'delete') : true;
+  const wrap = adEl('adReverseWrap');
+  if (wrap && mayDelete) {
+    wrap.classList.remove('d-none');
+    adText('adReverseHint', fromStock
+      ? 'The quantity goes back into stock.'
+      : 'The quantity goes back into stock and the bill is left untouched.');
+  }
+}
+
+// Undo a capitalisation. This calls the SAME endpoint as the register's
+// delete, because the server already does the whole job there: it writes
+// the reversing stock movement, releases a unit in use, audits both, and
+// then removes the asset - in one transaction, so a half-done reversal
+// is not a state this can reach.
+async function adReverse() {
+  const a = adAsset;
+  if (!a) return;
+  const ok = confirm('Reverse ' + a.asset_number + ' (' + a.name + ')?\n\n'
+    + 'The quantity it took out of stock comes back, a unit in use returns to the '
+    + 'shelf, and this asset is removed from the register.\n\n'
+    + 'Its audit trail is kept. This cannot be undone.');
+  if (!ok) return;
+
+  const btn = document.querySelector('#adReverseWrap .btn');
+  if (btn) btn.disabled = true;
+  try {
+    const out = await apiFetch('/assets/' + encodeURIComponent(a.id), { method: 'DELETE' });
+    const back = out && out.reversed;
+    if (typeof showToast === 'function') {
+      showToast(a.asset_number + ' reversed'
+        + (back && back.stock_returned ? ' — ' + back.stock_returned + ' back in stock.' : '.'));
+    }
+    window.location.href = 'assets.html';
+  } catch (error) {
+    if (btn) btn.disabled = false;
+    if (typeof handleApiError === 'function') handleApiError(error, 'reversing the capitalisation');
+  }
 }
 
 // Back to the register, with this asset's form already open. The register

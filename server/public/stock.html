@@ -21,7 +21,7 @@
   <script src="client/js/core/search.js?v=29"></script>
   <script src="client/js/pages/profile.js?v=43"></script>
   <script src="client/js/pages/products.js?v=31"></script>
-  <script src="client/js/pages/stock-summary.js?v=2"></script>
+  <script src="client/js/pages/stock-summary.js?v=3"></script>
 </head>
 <body>
 <div class="app-layout">
@@ -105,6 +105,13 @@
       <div class="ml-auto d-flex gap-10">
         <button type="button" class="btn btn-primary btn-sm" onclick="openOpeningStock()"><i class="fas fa-plus"></i> Opening Stock</button>
         <button type="button" class="btn btn-secondary btn-sm" onclick="openAdjustment()"><i class="fas fa-sliders"></i> Adjust Stock</button>
+        <!-- Taking goods off the shelf for the company's own use is a
+             capitalisation, not an adjustment: it creates an asset and
+             takes the quantity out through the Asset Register, where the
+             ITC position is recorded with it. Adjust Stock would move the
+             quantity and record nothing about the asset. Hidden unless
+             the person holds the register (stock.js). -->
+        <a class="btn btn-secondary btn-sm d-none" id="stkIssueAssetBtn" href="assets.html?issue=stock"><i class="fas fa-boxes-packing"></i> Issue for company use</a>
         <button type="button" class="btn btn-secondary btn-sm btn-icon" onclick="openGlobalSearch()" title="Search everywhere (Ctrl+K)" aria-label="Global search"><i class="fas fa-search"></i></button>
       </div>
     </div>

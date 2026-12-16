@@ -16,7 +16,9 @@ const SN_STATUS_LABEL = {
   RETURNED: { text: 'Returned', cls: 'badge-warning' },
   RETURNED_TO_SUPPLIER: { text: 'Returned to supplier', cls: 'badge-secondary' },
   DAMAGED: { text: 'Damaged', cls: 'badge-danger' },
-  SCRAPPED: { text: 'Scrapped', cls: 'badge-dark' }
+  SCRAPPED: { text: 'Scrapped', cls: 'badge-dark' },
+  // Capitalised into the Asset Register. Out of stock, not sold.
+  IN_USE: { text: 'In use — capitalised', cls: 'badge-info' }
 };
 
 // What a person may do to a unit in each state. The server decides the
@@ -35,7 +37,12 @@ const SN_ACTIONS = {
   ],
   SCRAPPED: [],
   // Gone back to where it was bought. Not ours to sell, move or scrap.
-  RETURNED_TO_SUPPLIER: []
+  RETURNED_TO_SUPPLIER: [],
+  // In the company's own hands. It returns to stock by reversing its
+  // capitalisation in the Asset Register - which puts the quantity back
+  // too - and never by setting a status here. The server refuses it
+  // either way; drawing no button is how that refusal stays unseen.
+  IN_USE: []
 };
 
 function escSn(s) {
@@ -164,6 +171,13 @@ async function openSerial(id) {
       + row('Warranty', res.warranty
         ? `${escSn(res.warranty.warranty_number)} (${escSn(res.warranty.status)})` : '')
       + row('Notes', escSn(s.notes))
+      // Where a capitalised unit went. "In use" on its own is a dead end
+      // - the person is told the unit left stock and given nothing to
+      // follow - so the asset it became is named and linked. asset_id
+      // comes from the serials read (routes/stock.js), joined through
+      // uq_assets_serial, and is null for every unit that is still stock.
+      + row('Company asset', s.asset_number
+        ? `<a href="asset.html?id=${encodeURIComponent(s.asset_id)}">${escSn(s.asset_number)}</a>` : '')
       + (res.timeline.length
         ? `<div class="mt-16"><div class="fw-600 mb-8">Timeline</div>${res.timeline.map(m => `
             <div class="mini-list-row">
@@ -176,6 +190,9 @@ async function openSerial(id) {
     // Only the transitions this unit can actually make.
     const actions = (SN_ACTIONS[s.status] || []).filter(
       a => (res.allowed_transitions || []).includes(a.to));
+    // Which units may be moved between locations. IN_USE is deliberately
+    // absent: a capitalised unit is no longer in the stock balance, so a
+    // transfer would move a quantity that is not there.
     const canMove = ['AVAILABLE', 'RETURNED', 'DAMAGED'].includes(s.status) && s.location_id;
     document.getElementById('snDetailActions').innerHTML =
       actions.map(a => `<button type="button" class="btn ${a.cls} btn-sm"

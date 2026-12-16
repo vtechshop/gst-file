@@ -11,10 +11,15 @@
 // page currently drawn. What is computed here is only what the server has
 // no opinion about: which page of the result is on screen.
 //
-// Phase 1 only. There is deliberately no depreciation, no maintenance, no
-// capitalising a stock item and no staff assignment on this page — each
-// arrives with the phase that owns it, and a disabled control promising
-// otherwise would be worse than its absence.
+// Phases 1 and 2. Phase 2 added capitalisation - a purchase line or goods
+// off the shelf become an asset here - and with it the ITC filter and the
+// review export, because the tax position is recorded at the moment of
+// capitalisation and reviewed from this list.
+//
+// There is still deliberately no depreciation, no maintenance and no
+// staff assignment on this page. Each arrives with the phase that owns
+// the record justifying it, and a disabled control promising otherwise
+// would be worse than its absence.
 
 // WHOSE data this page reads. /auth/me returns BOTH ids: `id` is the
 // person signed in, `account_owner_id` is the company they are signed in
@@ -100,8 +105,23 @@ async function initAssetRegister() {
   // asset.html's Edit button sends the person here with ?edit=<id> rather
   // than carrying a second copy of this form. Opening it is the other
   // half of that: one form, one set of rules, in one place.
-  const wanted = new URLSearchParams(window.location.search).get('edit');
-  if (wanted && asRows.some(r => r.id === wanted)) await openAssetForm(wanted);
+  const params = new URLSearchParams(window.location.search);
+  const wanted = params.get('edit');
+  if (wanted && asRows.some(r => r.id === wanted)) { await openAssetForm(wanted); return; }
+
+  // The Purchase List's Capitalise button lands here with the bill named,
+  // for the same reason: one capitalisation form, in one place, with one
+  // set of rules. Gated on the create permission - the button that sent
+  // them is gated too, but a typed URL is not a permission.
+  const bill = params.get('capitalise');
+  if (bill && asMay('create')) { await openCapitaliseForm('purchase', bill); return; }
+
+  // Stock Summary's "Issue for company use" sends the person here with no
+  // bill named, because it has none to name: the form asks for the
+  // purchase the units came from, and it has to, since the only honest
+  // cost for a capitalised unit is the bill that brought it in
+  // (routes/assets.js, decision 2A).
+  if (params.get('issue') === 'stock' && asMay('create')) await openCapitaliseForm('stock');
 }
 
 // ── The pickers ──────────────────────────────────────────────────────
@@ -161,7 +181,8 @@ function onAssetSearchInput() {
 }
 
 function clearAssetFilters() {
-  ['asSearch', 'asStatus', 'asCategory', 'asLocation', 'asFrom', 'asTo'].forEach(id => asSet(id, ''));
+  ['asSearch', 'asStatus', 'asCategory', 'asLocation', 'asFrom', 'asTo', 'asItc']
+    .forEach(id => asSet(id, ''));
   asPage = 1;
   loadAssets();
 }
@@ -171,7 +192,7 @@ function asQueryString() {
   const q = asVal('asSearch').trim();
   if (q) p.set('q', q);
   for (const [id, key] of [['asStatus', 'status'], ['asCategory', 'category_id'],
-    ['asLocation', 'location_id'], ['asFrom', 'from'], ['asTo', 'to']]) {
+    ['asLocation', 'location_id'], ['asFrom', 'from'], ['asTo', 'to'], ['asItc', 'itc']]) {
     const v = asVal(id).trim();
     if (v) p.set(key, v);
   }
@@ -476,7 +497,17 @@ async function saveAssetForm() {
 async function deleteAsset(id) {
   const row = asRows.find(r => r.id === id);
   if (!row) return;
-  const ok = confirm('Delete ' + row.asset_number + ' (' + row.name + ')?\n\n'
+  // A capitalised asset is not simply deleted: the quantity it took out
+  // of stock comes back and a unit in use returns to the shelf, in one
+  // transaction on the server. Saying so here is the difference between
+  // "delete" and "reverse", and the person is entitled to know which one
+  // they are about to do.
+  const reverses = !!row.capitalised_from;
+  const ok = confirm(
+    (reverses ? 'Reverse and delete ' : 'Delete ') + row.asset_number + ' (' + row.name + ')?\n\n'
+    + (reverses
+      ? 'The stock it was capitalised from comes back, and a unit in use returns to the shelf.\n'
+      : '')
     + 'Its audit trail is kept. This cannot be undone.');
   if (!ok) return;
   try {
@@ -487,4 +518,363 @@ async function deleteAsset(id) {
     if (typeof handleApiError === 'function') handleApiError(error, 'deleting the asset');
     else showToast('Could not delete the asset.', 'error');
   }
+}
+
+// ══ Capitalising: a purchase line, or goods off the shelf ═══════════
+//
+// One form for both. The questions are the same - which bill, which
+// line, how many, and what is the asset called - and the only difference
+// is where the goods were standing when someone decided to keep them.
+//
+// WHY A BILL IS ASKED FOR EITHER WAY. This application has no stock
+// valuation engine: products.default_rate is a SELLING price, and
+// nothing anywhere records what a unit on the shelf cost. The purchase
+// line is the only honest answer, so it is required rather than guessed
+// (approved decision 2A). The cost and tax shown below come straight
+// from that line and are never typed by hand.
+let ascMode = 'purchase';
+let ascPurchases = null;
+let ascView = null;
+let ascSaving = false;
+
+function ascEl(id) { return document.getElementById(id); }
+function ascVal(id) { const el = ascEl(id); return el ? el.value : ''; }
+function ascSet(id, v) { const el = ascEl(id); if (el) el.value = v == null ? '' : v; }
+function ascShow(id, on) { ascEl(id)?.classList.toggle('d-none', !on); }
+
+function closeCapitaliseForm() { asCloseModal('asCapModal'); }
+
+function ascError(message) {
+  const box = ascEl('asCapError');
+  if (!box) return;
+  if (!message) { box.classList.add('d-none'); box.textContent = ''; return; }
+  box.textContent = message;
+  box.classList.remove('d-none');
+}
+
+// `purchaseId` is optional and comes from the Purchase List's Capitalise
+// button (assets.html?capitalise=<id>). The bill is CHOSEN, not assumed:
+// the select is set to it and the ordinary change handler runs, so a
+// linked-in bill goes through exactly the same read, the same refusals
+// and the same line list as one picked by hand here.
+async function openCapitaliseForm(mode, purchaseId) {
+  ascMode = mode === 'stock' ? 'stock' : 'purchase';
+  ascView = null;
+  ascSaving = false;
+  ascError('');
+
+  ascEl('asCapTitle').textContent = ascMode === 'stock'
+    ? 'Issue stock for company use' : 'Capitalise from a purchase';
+  ascEl('asCapIntro').textContent = ascMode === 'stock'
+    ? 'Takes goods off the shelf and records them as an asset. The stock balance falls, '
+      + 'the purchase and its history stay exactly as they are.'
+    : 'Records a line of a purchase bill as an asset. If the goods were taken into stock, '
+      + 'the quantity comes back out of it.';
+
+  asFillSelect('ascCategory', asCategories.filter(c => c.active), 'No category');
+  asFillSelect('ascLocation', asLocations.filter(l => l.active), 'No location');
+  ['ascName', 'ascTag', 'ascInService', 'ascNotes', 'ascPeriod', 'ascUnitCount'].forEach(f => ascSet(f, ''));
+  ascSet('ascItc', 'for_review');
+  ascSet('ascUse', '');
+  ascShow('ascUnitsWrap', false);
+  ascShow('ascQtyWrap', false);
+  ascShow('ascFiguresWrap', false);
+  ascEl('ascLine').innerHTML = '<option value="">Choose the bill first</option>';
+  ascEl('ascLineHint').textContent = '';
+
+  asOpenModal('asCapModal');
+  await loadCapPurchases();
+
+  if (purchaseId && ascMode === 'purchase') {
+    const sel = ascEl('ascPurchase');
+    // Only if the bill is actually in the list. A stale or another
+    // company's id must fail as a visible message, not as a select that
+    // silently shows the wrong bill or none.
+    if (sel && Array.from(sel.options).some(o => o.value === purchaseId)) {
+      sel.value = purchaseId;
+      await onCapPurchaseChange();
+    } else {
+      ascError('That purchase could not be found in this account. Choose the bill below.');
+    }
+  }
+}
+
+// The bills, newest first. Read as the COMPANY, like everything else on
+// this page: sending the signed-in person's id would ask for rows whose
+// owner is the company and the employee at once, which nothing can
+// satisfy.
+async function loadCapPurchases() {
+  const sel = ascEl('ascPurchase');
+  if (!sel) return;
+  if (!ascPurchases) {
+    sel.innerHTML = '<option value="">Loading…</option>';
+    try {
+      const { data, error } = await _supabase.from('purchases').select('*').eq('user_id', asOwnerId);
+      if (error) throw error;
+      ascPurchases = (data || []).slice().sort(
+        (a, b) => String(b.purchase_date || '').localeCompare(String(a.purchase_date || '')));
+    } catch {
+      ascPurchases = [];
+      ascError('The purchase list could not be loaded. Reload the page and try again.');
+    }
+  }
+  if (!ascPurchases.length) {
+    sel.innerHTML = '<option value="">No purchases recorded yet</option>';
+    return;
+  }
+  sel.innerHTML = '<option value="">Choose a bill…</option>' + ascPurchases.map(p =>
+    '<option value="' + asEsc(p.id) + '">' + asEsc(p.purchase_number) + ' — '
+    + asEsc(p.vendor_name || '') + ' — ' + asShowDate(p.purchase_date) + '</option>').join('');
+}
+
+async function onCapPurchaseChange() {
+  ascError('');
+  ascView = null;
+  ascShow('ascUnitsWrap', false);
+  ascShow('ascQtyWrap', false);
+  ascShow('ascFiguresWrap', false);
+  const id = ascVal('ascPurchase');
+  const lineSel = ascEl('ascLine');
+  if (!id) { lineSel.innerHTML = '<option value="">Choose the bill first</option>'; return; }
+
+  lineSel.innerHTML = '<option value="">Loading…</option>';
+  try {
+    ascView = await apiFetch('/assets/capitalise/purchase/' + encodeURIComponent(id));
+  } catch (error) {
+    lineSel.innerHTML = '<option value="">Could not read that bill</option>';
+    ascError((error && error.message) || 'That purchase could not be read.');
+    return;
+  }
+
+  const lines = (ascView && ascView.lines) || [];
+  if (!lines.length) { lineSel.innerHTML = '<option value="">This bill has no lines</option>'; return; }
+
+  lineSel.innerHTML = '<option value="">Choose a line…</option>' + lines.map((l, i) => {
+    // A line already capitalised off the bill is shown as taken rather
+    // than hidden: "where did it go" is a fair question, and the answer
+    // is the asset number.
+    const taken = ascMode === 'purchase' && l.already_capitalised;
+    return '<option value="' + i + '"' + (taken ? ' disabled' : '') + '>'
+      + asEsc(l.product_name) + ' — ' + l.quantity + ' × ' + asMoney(l.rate)
+      + (taken ? '  (already ' + asEsc(l.capitalised_as) + ')' : '') + '</option>';
+  }).join('');
+}
+
+function ascCurrentLine() {
+  const i = ascVal('ascLine');
+  if (i === '' || !ascView) return null;
+  return ascView.lines[Number(i)] || null;
+}
+
+function onCapLineChange() {
+  ascError('');
+  const line = ascCurrentLine();
+  if (!line) {
+    ascShow('ascUnitsWrap', false); ascShow('ascQtyWrap', false); ascShow('ascFiguresWrap', false);
+    ascEl('ascLineHint').textContent = '';
+    return;
+  }
+
+  if (!ascVal('ascName')) ascSet('ascName', line.product_name || '');
+
+  const units = line.units || [];
+  const tracked = units.length > 0;
+  ascEl('ascLineHint').textContent = line.product_id
+    ? (tracked ? 'Tracked unit by unit — choose which ones.' : 'Counted stock.')
+    : 'No product on this line, so no stock moves. The cost is still recorded.';
+
+  ascShow('ascUnitsWrap', tracked);
+  ascShow('ascQtyWrap', !tracked && !!line.product_id);
+
+  if (tracked) {
+    ascEl('ascUnits').innerHTML = units.map(u => {
+      const free = u.status === 'AVAILABLE';
+      return '<label class="as-unit' + (free ? '' : ' as-unit-taken') + '">'
+        + '<input type="checkbox" value="' + asEsc(u.id) + '"' + (free ? '' : ' disabled')
+        + ' onchange="renderCapFigures()">'
+        + '<span>' + asEsc(u.serial_no) + '</span>'
+        + (free ? '' : '<span class="as-sub">'
+          + (u.capitalised_as ? 'already ' + asEsc(u.capitalised_as) : asEsc(u.status.toLowerCase()))
+          + '</span>')
+        + '</label>';
+    }).join('') || '<div class="text-muted">No units from this bill are on the shelf.</div>';
+  } else {
+    // Off a bill the whole line is the default, because "this line is a
+    // machine" is what capitalising it means. Off the shelf there is no
+    // sensible default, so the box starts empty.
+    ascSet('ascUnitCount', ascMode === 'purchase' ? line.quantity : '');
+    ascEl('ascQtyHint').textContent = 'The bill brought in ' + line.quantity + '.';
+  }
+  renderCapFigures();
+}
+
+function ascChosenUnits() {
+  return Array.from(ascEl('ascUnits')?.querySelectorAll('input:checked') || []).map(i => i.value);
+}
+
+// What will be recorded, shown before it is. Every figure is a share of
+// the purchase line; none of it is typed.
+function renderCapFigures() {
+  const line = ascCurrentLine();
+  if (!line) { ascShow('ascFiguresWrap', false); return; }
+
+  const tracked = (line.units || []).length > 0;
+  const units = tracked ? ascChosenUnits().length : Number(ascVal('ascUnitCount') || 0);
+  if (!units || units <= 0) { ascShow('ascFiguresWrap', false); return; }
+
+  const share = line.quantity ? units / line.quantity : 0;
+  const taxable = Math.round(line.taxable_value * share * 100) / 100;
+  const gst = Math.round(line.gst_amount * share * 100) / 100;
+  const inCost = ascVal('ascItc') === 'not_claimed_gst_in_cost';
+  const cost = inCost ? Math.round((taxable + gst) * 100) / 100 : taxable;
+
+  ascEl('ascFigures').innerHTML =
+    '<span>Units: <b>' + units + '</b></span>'
+    + '<span>Taxable value: <b>' + asMoney(taxable) + '</b></span>'
+    + '<span>GST ' + line.gst_percentage + '%: <b>' + asMoney(gst) + '</b></span>'
+    + '<span>Capitalised cost: <b>' + asMoney(cost) + '</b></span>'
+    + (tracked && units > 1 ? '<span class="as-sub">' + units + ' separate assets, one per unit.</span>' : '')
+    + (inCost ? '<span class="as-sub">The GST is in the cost because it was not claimed.</span>' : '');
+  ascShow('ascFiguresWrap', true);
+}
+
+async function saveCapitaliseForm() {
+  if (ascSaving) return;
+  ascError('');
+
+  const line = ascCurrentLine();
+  if (!ascVal('ascPurchase')) return ascError('Choose the bill the goods came in on.');
+  if (!line) return ascError('Choose which line of the bill.');
+  if (!ascVal('ascName').trim()) return ascError('Give the asset a name.');
+
+  const tracked = (line.units || []).length > 0;
+  const serialIds = tracked ? ascChosenUnits() : [];
+  if (tracked && !serialIds.length) return ascError('Choose at least one unit.');
+  if (!tracked && line.product_id && !Number(ascVal('ascUnitCount'))) {
+    return ascError('Say how many units.');
+  }
+
+  const body = {
+    purchase_id: ascVal('ascPurchase'),
+    line_key: line.line_key,
+    name: ascVal('ascName').trim(),
+    category_id: ascVal('ascCategory') || null,
+    location_id: ascVal('ascLocation') || null,
+    in_service_date: ascVal('ascInService') || null,
+    asset_tag: ascVal('ascTag').trim() || null,
+    notes: ascVal('ascNotes').trim() || null,
+    itc_treatment: ascVal('ascItc') || 'for_review',
+    intended_use: ascVal('ascUse') || null,
+    itc_claimed_period: ascVal('ascPeriod') || null
+  };
+  if (tracked) body.serial_ids = serialIds;
+  else if (line.product_id) body.units = Number(ascVal('ascUnitCount'));
+
+  ascSaving = true;
+  const btn = ascEl('ascSaveBtn');
+  if (btn) btn.disabled = true;
+  try {
+    const path = ascMode === 'stock' ? '/assets/capitalise/stock' : '/assets/capitalise/purchase-line';
+    const res = await apiFetch(path, { method: 'POST', body: JSON.stringify(body) });
+    const made = (res && res.assets) || [];
+    showToast(made.length === 1
+      ? made[0].asset_number + ' created.'
+      : made.length + ' assets created (' + made.map(a => a.asset_number).join(', ') + ').');
+    closeCapitaliseForm();
+    await loadAssets();
+  } catch (error) {
+    // Shown in the form, not as a toast: the refusals here say which line
+    // or which unit, and that is the thing to read before trying again.
+    ascError((error && error.message) || 'That could not be capitalised.');
+  } finally {
+    ascSaving = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
+// ── The ITC review ───────────────────────────────────────────────────
+//
+// What a CA actually asks for: every capitalised asset with the figures
+// recorded at capitalisation, so the input tax position can be decided
+// and then recorded back here. Written as CSV on purpose - the register
+// loads neither XLSX nor export.js, and pulling a spreadsheet library
+// onto this page to write eleven columns would be a dependency bought
+// for nothing. Every spreadsheet opens CSV.
+//
+// It exports the rows NOW LISTED, not the whole register: the filters
+// above it are the report's parameters, which is why the ITC filter sits
+// beside the button. Assets never capitalised are left out - they have
+// no tax position to review - and the export says so when that empties
+// the list.
+const AS_ITC_EXPORT_LABEL = {
+  claimed_as_input: 'Claimed as an input',
+  claimed_as_capital_goods: 'Claimed as capital goods',
+  not_claimed_gst_in_cost: 'Not claimed - GST added to cost',
+  blocked_17_5: 'Blocked under s.17(5)',
+  for_review: 'STILL TO BE REVIEWED'
+};
+const AS_USE_EXPORT_LABEL = {
+  wholly_taxable: 'Wholly taxable',
+  mixed: 'Taxable and exempt (Rule 43)',
+  exempt: 'Exempt',
+  non_business: 'Non-business / personal'
+};
+
+function asCsvCell(v) {
+  const s = v == null ? '' : String(v);
+  // Quoted whenever it could otherwise break a column, and a quote inside
+  // is doubled, which is what CSV requires. A leading =, +, - or @ is
+  // prefixed with a quote so a spreadsheet treats it as text rather than
+  // as a formula - a vendor named "=HYPERLINK(...)" must not execute.
+  const safe = /^[=+\-@\t\r]/.test(s) ? "'" + s : s;
+  return /[",\r\n]/.test(safe) ? '"' + safe.replace(/"/g, '""') + '"' : safe;
+}
+
+function exportItcReview() {
+  const rows = (asRows || []).filter(r => r.capitalised_from);
+  if (!rows.length) {
+    showToast('No capitalised assets in the current list. Clear the filters, or capitalise a purchase first.');
+    return;
+  }
+
+  const head = ['Asset number', 'Name', 'Category', 'Capitalised from', 'Purchase date',
+    'Vendor', 'Bill reference', 'Taxable value', 'GST %', 'GST amount',
+    'Capitalised cost', 'ITC treatment', 'ITC claimed in', 'Intended use',
+    'Note for the CA', 'In service from', 'Location', 'Status'];
+
+  const body = rows.map(r => [
+    r.asset_number, r.name, r.category_name || '',
+    r.capitalised_from === 'stock' ? 'Issued out of stock' : 'Purchase bill',
+    String(r.purchase_date || '').slice(0, 10),
+    r.vendor_name || '', r.invoice_reference || '',
+    r.purchase_taxable_value == null ? '' : Number(r.purchase_taxable_value).toFixed(2),
+    r.purchase_gst_percentage == null ? '' : Number(r.purchase_gst_percentage),
+    r.purchase_gst_amount == null ? '' : Number(r.purchase_gst_amount).toFixed(2),
+    // The cost as the register holds it. NOT recomputed here: whether the
+    // GST was added to the cost was decided at capitalisation, and a
+    // second opinion from the browser is how two numbers start to differ.
+    Number(r.purchase_cost || 0).toFixed(2),
+    AS_ITC_EXPORT_LABEL[r.itc_treatment] || r.itc_treatment || '',
+    r.itc_claimed_period || '',
+    AS_USE_EXPORT_LABEL[r.intended_use] || r.intended_use || '',
+    r.itc_note || '',
+    String(r.in_service_date || '').slice(0, 10),
+    r.location_code ? r.location_name + ' (' + r.location_code + ')' : (r.location_name || ''),
+    r.status || ''
+  ]);
+
+  const csv = [head, ...body].map(line => line.map(asCsvCell).join(',')).join('\r\n');
+  // The BOM is what makes Excel read this as UTF-8 rather than as the
+  // local codepage, which is the difference between ₹ and a pair of
+  // mojibake characters in every row.
+  const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'ITC-review-assets-' + new Date().toISOString().slice(0, 10) + '.csv';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  showToast(rows.length + ' capitalised asset' + (rows.length === 1 ? '' : 's') + ' exported.');
 }

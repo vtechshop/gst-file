@@ -234,13 +234,22 @@ test('ASP13 every statement in the router is scoped to the company, not the pers
   // distinction at length and those mentions are not uses.
   const code = ROUTER.split('\n').filter(l => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n');
   const uses = code.match(/req\.userId/g) || [];
-  // Legitimate in exactly three places: the helper's own fallback, the
-  // record-scope clause, and created_by on insert. Anywhere else would be
+  // Legitimate in exactly four places: the helper's own fallback, the
+  // record-scope clause, and created_by on each of the two inserts - the
+  // hand-typed asset and the capitalised one. Anywhere else would be
   // scoping business data to a person instead of to the company.
-  assert.equal(uses.length, 3,
+  //
+  // Counted rather than pinned loosely, because the whole risk this test
+  // guards is a fifth use appearing in a WHERE clause, where it would
+  // hide an employee's asset from the Admin who owns it.
+  assert.equal(uses.length, 4,
     'req.userId is used ' + uses.length + ' times in code; it must only record WHO acted');
-  assert.ok(/\[ownerId, req\.userId, documentNumber/.test(code),
-    'created_by on insert is the person, while ownership is the company');
+  const inserts = code.match(/\[ownerId, req\.userId, documentNumber/g) || [];
+  assert.equal(inserts.length, 2,
+    'created_by on both inserts is the person, while ownership is the company');
+  // And the capitalisation records the person a second time, as who
+  // capitalised it - never as who owns it.
+  assert.match(code, /capitalised_by/, 'the capitalisation names the person who did it');
   assert.match(ROUTER, /params\.push\(req\.userId\);\s*\n\s*return ` AND \$\{table\}\.created_by = \$\$\{params\.length\}`;/,
     'the own-records scope narrows by author, as the generic router does');
   // Qualified by its table, and every caller says which. The register read
@@ -359,8 +368,15 @@ test('ASP19 there is one asset form, and the detail page does not clone it', () 
   assert.equal(/id="asFormModal"/.test(DETAIL_PAGE), false,
     'the detail page must not carry a second copy of the form');
   assert.match(DETAIL_JS, /assets\.html\?edit=/, 'its Edit button routes to the one form');
-  assert.match(LIST_JS, /URLSearchParams\(window\.location\.search\)\.get\('edit'\)/,
-    'and the register opens it');
+  // Pinned as behaviour and not as one expression: Phase 2 reads three
+  // parameters here (?edit=, ?capitalise=, ?issue=) so the search is
+  // parsed once into a variable rather than chained inline. What has to
+  // stay true is that the register reads ?edit= and opens the form with
+  // it - not how the query string happens to be taken apart.
+  assert.match(LIST_JS, /new URLSearchParams\(window\.location\.search\)/,
+    'the register must read its own query string');
+  assert.match(LIST_JS, /get\('edit'\)/, 'and look for ?edit=');
+  assert.match(LIST_JS, /openAssetForm\(wanted\)/, 'and open the one form with it');
 });
 
 test('ASP20 Phase 1 promises nothing that belongs to a later phase', () => {
@@ -384,6 +400,16 @@ test('ASP20 Phase 1 promises nothing that belongs to a later phase', () => {
 test('ASP21 nothing in the module writes to accounting, stock or another register', () => {
   // The register is downstream of a purchase and never feeds back into
   // one. Depreciation (Phase 3) is computed and stored, never posted.
+  //
+  // Phase 2 narrowed what this test is claiming, and it is worth being
+  // exact about it. Capitalising DOES move stock - a quantity leaves the
+  // shelf and a serialised unit becomes IN_USE - but never from here:
+  // every one of those writes goes through services/stock-serials.js and
+  // the stock engine, which own the locking order, the balance rows and
+  // the movement ledger. What this test still forbids is this router
+  // reaching past them with SQL of its own, which is how two ledgers
+  // start disagreeing. The positive side - that the service is what does
+  // the moving - is pinned in asset-capitalisation.test.js.
   for (const forbidden of ['payments', 'expenses', 'b2b_invoices', 'b2c_invoices',
     'invoice_items', 'stock_movements', 'stock_balances', 'stock_serials',
     'purchases', 'purchase_items', 'warranties']) {

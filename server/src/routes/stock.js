@@ -277,7 +277,11 @@ const SERIAL_LIST_COLUMNS = `
   s.source_type, s.source_id, s.sold_source_type, s.sold_source_id,
   s.purchase_order_item_id, s.notes, s.created_at, s.updated_at,
   p.name AS product_name, p.sku AS product_sku,
-  l.name AS location_name`;
+  l.name AS location_name,
+  -- The asset a unit in use became, so the list can link to it instead
+  -- of leaving "In use" as a dead end. uq_assets_serial is a UNIQUE
+  -- partial index on serial_id, so this join cannot multiply a row.
+  a.id AS asset_id, a.asset_number`;
 
 router.get('/serials', asyncRoute(async (req, res) => {
   const { limit, offset } = paging(req.query);
@@ -334,6 +338,7 @@ router.get('/serials', asyncRoute(async (req, res) => {
       FROM stock_serials s
       JOIN products p ON p.id = s.product_id AND p.user_id = s.user_id
       LEFT JOIN stock_locations l ON l.id = s.location_id AND l.user_id = s.user_id
+      LEFT JOIN assets a ON a.serial_id = s.id AND a.user_id = s.user_id
      WHERE ${where.join(' AND ')}
      ORDER BY s.created_at DESC, upper(btrim(s.serial_no)) ASC
      LIMIT ${limit} OFFSET ${offset}`;
@@ -454,6 +459,7 @@ router.get('/serials/:id', asyncRoute(async (req, res) => {
        FROM stock_serials s
        JOIN products p ON p.id = s.product_id AND p.user_id = s.user_id
        LEFT JOIN stock_locations l ON l.id = s.location_id AND l.user_id = s.user_id
+       LEFT JOIN assets a ON a.serial_id = s.id AND a.user_id = s.user_id
       WHERE s.id = $1 AND s.user_id = $2`, [req.params.id, req.userId]);
   if (!rows.length) { const e = new Error('Serial not found.'); e.status = 404; e.expose = true; throw e; }
 

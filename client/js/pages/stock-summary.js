@@ -21,6 +21,13 @@ function stockDebouncedReload() {
 }
 
 async function initStockSummary() {
+  // Issuing stock for company use belongs to the Asset Register, so the
+  // button only appears for someone who holds it. canAccess() reads an
+  // Admin's null permissions as unrestricted, which is why the default
+  // when the helper is missing is to show it rather than to hide it.
+  const mayCapitalise = typeof canAccess === 'function' ? canAccess('assets', 'create') : true;
+  if (mayCapitalise) document.getElementById('stkIssueAssetBtn')?.classList.remove('d-none');
+
   await loadStockStats();
   await loadStockSummary();
 }

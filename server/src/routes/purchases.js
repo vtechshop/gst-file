@@ -33,6 +33,9 @@ const serialsSvc = require('../services/stock-serials');
 // The same default location the quantity movement uses, so units and
 // counts land on one shelf rather than two.
 const { defaultLocationId } = require('../services/stock-ledger');
+// Decision 1A: re-points a capitalised asset at its line after the lines
+// are deleted and re-inserted on save. See the call site below.
+const { repointCapitalisedLines } = require('../services/asset-capitalisation');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -493,6 +496,23 @@ router.post('/:kind/save-with-items', asyncRoute(async (req, res) => {
         unitByProduct[payload.product_id] = payload.unit;
         rateByProduct[payload.product_id] = payload.rate;
       }
+    }
+
+    // ── Capitalised lines keep their link (decision 1A) ──────────────
+    //
+    // Every line was just deleted and re-inserted, so purchase_items.id
+    // is new - and assets.purchase_item_id is ON DELETE SET NULL, which
+    // means an ordinary edit would have silently cut a capitalised asset
+    // loose from the line it was capitalised from.
+    //
+    // The asset's purchase_line_key survives that round trip (purchase +
+    // product + position among that product's lines), so the id is
+    // re-pointed from it here, inside this same transaction. Scoped on
+    // this purchase's own user_id, so saving one tenant's bill can never
+    // touch another's asset. Only a purchase has assets pointing at it;
+    // a supplier return never does.
+    if (kind === 'purchase') {
+      await repointCapitalisedLines(client, req.userId, headerId);
     }
 
     // The units, before the quantity. Run the other way round, a serial

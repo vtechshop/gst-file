@@ -48,9 +48,27 @@ test('G2 a serial is never owned by a document line', () => {
 });
 
 test('G3 the lifecycle is the one that was approved, and scrap is terminal', () => {
-  assert.match(SVC, /AVAILABLE: \['SOLD', 'DAMAGED', 'RETURNED_TO_SUPPLIER'\]/);
+  // IN_USE joined the list in Phase 2: a unit can leave the shelf into the
+  // company's own hands and be recorded in the Asset Register.
+  assert.match(SVC, /AVAILABLE: \['SOLD', 'DAMAGED', 'RETURNED_TO_SUPPLIER', 'IN_USE'\]/);
   assert.match(SVC, /RETURNED: \['AVAILABLE', 'DAMAGED'\]/);
   assert.match(SVC, /SCRAPPED: \[\]/, 'nothing follows scrapped');
+
+  // Capitalising is one-way from the status screen, exactly as selling is.
+  // The only route back is reversing the capitalisation, which puts the
+  // quantity back in the same transaction.
+  assert.match(SVC, /IN_USE: \['AVAILABLE'\]/, 'a capitalised unit can only come back to stock');
+  assert.match(SVC, /nextStatus === 'IN_USE'[\s\S]{0,200}not by setting its state/,
+    'the status screen cannot capitalise a unit');
+  assert.match(SVC, /row\.status === 'IN_USE' && nextStatus === 'AVAILABLE'[\s\S]{0,260}not by setting its state/,
+    'the status screen cannot un-capitalise a unit');
+  // The regression that would silently double-count every capitalised
+  // unit: IN_USE must never be counted as physically on the shelf, because
+  // its CONSUMPTION movement already left the balance.
+  assert.match(SVC, /status IN \('AVAILABLE','RETURNED','DAMAGED'\)/,
+    "reconcileSerials' held list is unchanged");
+  assert.equal(/status IN \([^)]*IN_USE[^)]*\)/.test(SVC), false,
+    'IN_USE is not counted as held stock anywhere');
   // A unit sent back to the supplier has left the business. It is NOT the
   // same state as a customer's return, which is goods on our premises
   // awaiting inspection — one word for both would make the register unable

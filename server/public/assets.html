@@ -17,7 +17,7 @@
   <script src="client/js/utilities/utils.js?v=36"></script>
   <script src="client/js/core/search.js?v=29"></script>
   <script src="client/js/pages/profile.js?v=43"></script>
-  <script src="client/js/pages/assets.js?v=2"></script>
+  <script src="client/js/pages/assets.js?v=3"></script>
 
   <style>
     /* Page-scoped: the register's summary tiles and the one-line layout of
@@ -60,6 +60,18 @@
        the modal header. */
     .as-form-grid .section-title { grid-column: 1 / -1; margin: 8px 0 0; }
     .as-form-grid .section-title:first-child { margin-top: 0; }
+    .as-new-group { display: flex; gap: 8px; flex-wrap: wrap; }
+    /* The units a serialised bill line brought in, as a pick list. Scrolls
+       rather than growing, so a bill of forty machines does not push the
+       Save button off the modal. */
+    .as-units { border: 1px solid var(--border); border-radius: var(--radius-sm);
+                max-height: 190px; overflow-y: auto; padding: 6px 10px; background: var(--card-bg); }
+    .as-unit { display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 13px; }
+    .as-unit input { width: auto; margin: 0; }
+    .as-unit-taken { color: var(--text-muted); }
+    .as-cap-figures { display: flex; flex-wrap: wrap; gap: 6px 22px; font-size: 13px;
+                      background: var(--bg); border-radius: var(--radius-sm); padding: 10px 12px; }
+    .as-cap-figures b { font-variant-numeric: tabular-nums; }
   </style>
 </head>
 <body>
@@ -190,13 +202,43 @@
               <label for="asTo">to</label>
               <input type="date" class="form-control" id="asTo" onchange="loadAssets()">
             </div>
+            <!-- The ITC review filter. "Still to be reviewed" is the
+                 default every capitalisation is written with, so this is
+                 the working list a CA asks for: every asset whose input
+                 tax position nobody has decided yet. -->
+            <div class="form-group">
+              <label for="asItc">ITC</label>
+              <select class="form-control" id="asItc" onchange="loadAssets()">
+                <option value="">Any ITC position</option>
+                <option value="for_review">Still to be reviewed</option>
+                <option value="claimed_as_capital_goods">Claimed as capital goods</option>
+                <option value="claimed_as_input">Claimed as an input</option>
+                <option value="not_claimed_gst_in_cost">Not claimed &mdash; GST in cost</option>
+                <option value="blocked_17_5">Blocked under s.17(5)</option>
+                <option value="none">Not capitalised (typed in by hand)</option>
+              </select>
+            </div>
             <div class="form-group">
               <button type="button" class="btn btn-secondary" onclick="clearAssetFilters()">
                 <i class="fas fa-rotate-left"></i> Clear</button>
             </div>
-            <div class="form-group ml-auto">
-              <button type="button" class="btn btn-primary d-none" id="asNewBtn" onclick="openAssetForm()">
+            <div class="form-group">
+              <button type="button" class="btn btn-secondary" onclick="exportItcReview()"
+                      title="Download the capitalised assets now listed, with their tax figures, as a CSV for the CA">
+                <i class="fas fa-file-csv"></i> ITC review</button>
+            </div>
+            <!-- Three ways an asset gets into the register, side by side
+                 rather than hidden behind a menu: a machine typed in by
+                 hand, one capitalised off a purchase bill, and goods taken
+                 off the shelf for the company's own use. All three are
+                 shown or hidden together by assets:create. -->
+            <div class="form-group ml-auto as-new-group d-none" id="asNewBtn">
+              <button type="button" class="btn btn-primary" onclick="openAssetForm()">
                 <i class="fas fa-plus"></i> New Asset</button>
+              <button type="button" class="btn btn-secondary" onclick="openCapitaliseForm('purchase')">
+                <i class="fas fa-file-invoice"></i> From a purchase</button>
+              <button type="button" class="btn btn-secondary" onclick="openCapitaliseForm('stock')">
+                <i class="fas fa-warehouse"></i> From stock</button>
             </div>
           </div>
         </div>
@@ -334,6 +376,123 @@
             <button type="button" class="btn btn-secondary" onclick="closeAssetForm()">Cancel</button>
             <button type="button" class="btn btn-primary" id="asfSaveBtn" onclick="saveAssetForm()">
               <i class="fas fa-save"></i> Save Asset</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Capitalising: one form for both ways in, because the questions
+           are the same and the only difference is where the goods were
+           standing. "From a purchase" takes the whole line off the bill;
+           "From stock" takes some units off the shelf and needs the bill
+           only for what they cost (approved decision 2A - this
+           application has no stock valuation engine, and a selling rate
+           is not a cost). -->
+      <div class="modal-overlay" id="asCapModal">
+        <div class="modal modal-lg">
+          <div class="modal-header">
+            <span class="modal-title"><i class="fas fa-boxes-packing"></i>
+              <span id="asCapTitle">Capitalise from a purchase</span></span>
+            <button type="button" class="modal-close" onclick="closeCapitaliseForm()" aria-label="Close"><i class="fas fa-times"></i></button>
+          </div>
+          <div class="modal-body">
+            <div id="asCapError" class="alert alert-danger d-none"></div>
+            <p class="text-muted mb-12" id="asCapIntro"></p>
+            <div class="as-form-grid">
+              <div class="section-title">Where it came from</div>
+              <div class="form-group as-span">
+                <label for="ascPurchase">Purchase bill <span class="text-danger">*</span></label>
+                <select class="form-control" id="ascPurchase" onchange="onCapPurchaseChange()"></select>
+                <span class="as-sub">The bill the goods arrived on. Cost and tax are read from it, never retyped.</span>
+              </div>
+              <div class="form-group as-span">
+                <label for="ascLine">Line <span class="text-danger">*</span></label>
+                <select class="form-control" id="ascLine" onchange="onCapLineChange()"></select>
+                <span class="as-sub" id="ascLineHint"></span>
+              </div>
+
+              <div class="form-group as-span d-none" id="ascUnitsWrap">
+                <label>Which units <span class="text-danger">*</span></label>
+                <div class="as-units" id="ascUnits"></div>
+                <span class="as-sub">Each unit becomes its own asset, with its own AST number.</span>
+              </div>
+              <div class="form-group d-none" id="ascQtyWrap">
+                <label for="ascUnitCount">How many</label>
+                <input type="number" class="form-control" id="ascUnitCount" min="0" step="0.001"
+                       onchange="renderCapFigures()" oninput="renderCapFigures()">
+                <span class="as-sub" id="ascQtyHint"></span>
+              </div>
+
+              <div class="form-group as-span d-none" id="ascFiguresWrap">
+                <div class="as-cap-figures" id="ascFigures"></div>
+              </div>
+
+              <div class="section-title">The asset</div>
+              <div class="form-group as-span">
+                <label for="ascName">Asset name <span class="text-danger">*</span></label>
+                <input type="text" class="form-control" id="ascName" maxlength="200" autocomplete="off">
+              </div>
+              <div class="form-group">
+                <label for="ascCategory">Category</label>
+                <select class="form-control" id="ascCategory"></select>
+              </div>
+              <div class="form-group">
+                <label for="ascLocation">Location</label>
+                <select class="form-control" id="ascLocation"></select>
+              </div>
+              <div class="form-group">
+                <label for="ascInService">In service from</label>
+                <input type="date" class="form-control" id="ascInService">
+              </div>
+              <div class="form-group">
+                <label for="ascTag">Asset tag</label>
+                <input type="text" class="form-control" id="ascTag" maxlength="60"
+                       placeholder="Your own sticker number" autocomplete="off">
+                <span class="as-sub">Only for a single asset. Leave blank when capitalising several units.</span>
+              </div>
+
+              <!-- Recorded, never decided here. Phase 2 reverses no credit
+                   and changes no return; these answers are what a CA needs
+                   to decide whether anything has to change, and what the
+                   disposal computation in a later phase cannot be done
+                   without. -->
+              <div class="section-title">Tax position — for your CA, nothing is changed by it</div>
+              <div class="form-group">
+                <label for="ascItc">ITC treatment</label>
+                <select class="form-control" id="ascItc" onchange="renderCapFigures()">
+                  <option value="for_review">Not reviewed yet</option>
+                  <option value="claimed_as_input">Claimed as input credit</option>
+                  <option value="claimed_as_capital_goods">Claimed as capital goods</option>
+                  <option value="not_claimed_gst_in_cost">Not claimed — GST is part of the cost</option>
+                  <option value="blocked_17_5">Blocked under section 17(5)</option>
+                </select>
+                <span class="as-sub">Leave it unreviewed if you are not sure. Nothing is assumed.</span>
+              </div>
+              <div class="form-group">
+                <label for="ascUse">Intended use</label>
+                <select class="form-control" id="ascUse">
+                  <option value="">Not stated</option>
+                  <option value="wholly_taxable">Wholly for taxable supplies</option>
+                  <option value="mixed">Mixed — taxable and exempt</option>
+                  <option value="exempt">Exempt supplies</option>
+                  <option value="non_business">Non-business / personal</option>
+                </select>
+                <span class="as-sub">Rules 42 and 43 turn on use, not on the accounting entry.</span>
+              </div>
+              <div class="form-group">
+                <label for="ascPeriod">ITC claimed in</label>
+                <input type="month" class="form-control" id="ascPeriod">
+                <span class="as-sub">The return period the credit was taken in.</span>
+              </div>
+              <div class="form-group as-span">
+                <label for="ascNotes">Notes</label>
+                <textarea class="form-control" id="ascNotes" rows="2" maxlength="4000"></textarea>
+              </div>
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" onclick="closeCapitaliseForm()">Cancel</button>
+            <button type="button" class="btn btn-primary" id="ascSaveBtn" onclick="saveCapitaliseForm()">
+              <i class="fas fa-save"></i> Capitalise</button>
           </div>
         </div>
       </div>
