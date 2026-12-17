@@ -249,8 +249,8 @@ test('P10f the HTML print view follows the same rule', () => {
 
 test('P11 the changed asset carries one new cache key on every page that loads it', () => {
   for (const p of PAGES) {
-    assert.ok(rd(p).includes('client/js/pages/invoice-pdf.js?v=55'),
-      p + ' must reference invoice-pdf.js at v=55');
+    assert.ok(rd(p).includes('client/js/pages/invoice-pdf.js?v=57'),
+      p + ' must reference invoice-pdf.js at v=57');
   }
   // and nothing unrelated moved with it
   // utils.js is shared; its key moved with the editable proforma counter

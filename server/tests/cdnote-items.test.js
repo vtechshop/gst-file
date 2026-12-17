@@ -336,7 +336,7 @@ test('W5 Sales Return and the other PDF modules are untouched', () => {
   // here.
   const invPdfSrc = fs.readFileSync(path.join(ROOT, 'client', 'js', 'pages', 'invoice-pdf.js'), 'utf8');
   const invPdf = require('crypto').createHash('sha256').update(invPdfSrc.replace(/\r\n/g, '\n')).digest('hex');
-  assert.strictEqual(invPdf, '1176d9b5af25a33198c0d59d3954b32a546a04097ed47aec3367d8490777ae4c',
+  assert.strictEqual(invPdf, '8eedd6d5d7b561a27d2dc27f8b20cab07b53d9f2bebbcd63909b5a67514f4005',
     'invoice-pdf.js is not the approved revision (foreign-currency exports, plus the net payable after a machine taken in part exchange)');
 
   // The Purchase Order PDF was redesigned under its own approved change, so

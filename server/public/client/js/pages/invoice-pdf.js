@@ -101,6 +101,51 @@ async function fetchInvoiceRecord(type, id) {
     gst_amount: +data.gst_amount,
     total_amount: +data.total_amount,
     supply_type: data.supply_type,
+
+    // ── What the invoice was BILLED in ──
+    //
+    // invoiceBillingFx() reads these five and returns null without them, so
+    // leaving them off this record did not merely omit a figure: it turned
+    // the whole foreign-currency rendering off. Every invoice loaded through
+    // here printed in rupees, whatever currency it was billed and stored in,
+    // in all four documents - View, Print, the downloaded PDF and the
+    // emailed one.
+    //
+    // It went unnoticed because invoice-export-currency.test.js exercises
+    // invoiceBillingFx() with a hand-built object rather than with a record
+    // this function produced, so the conversion was proved and the wiring to
+    // it was not. The same shape of gap as the one XP19 had.
+    //
+    // NOTHING IS CONVERTED HERE. These are passed through exactly as stored;
+    // invoiceBillingFx() is the only place that divides by the rate, and it
+    // prefers the stored fx_ figures over any conversion of its own. An
+    // invoice with no currency_code is untouched by all of this - the
+    // function returns null on the first line and the document renders in
+    // rupees exactly as before.
+    // ── The export endorsement ──
+    //
+    // invoiceExportNoteLines() prints one of two sentences off export_type
+    // ('WOPAY' under bond or LUT without payment of integrated tax, 'WPAY'
+    // on payment of it), with the LUT number appended to the first. Both
+    // were missing here, so the endorsement never reached a document -
+    // dropped by the same hand-picked literal, and unnoticed for the same
+    // reason: the builder was proved against an object made in the test.
+    //
+    // It is the one line on an export invoice the law actually asks for,
+    // and a domestic invoice has no export_type at all, so nothing changes
+    // for one: the function returns an empty list and prints nothing.
+    export_type: data.export_type || null,
+    lut_number: data.lut_number || '',
+
+    currency_code: data.currency_code || null,
+    exchange_rate: data.exchange_rate === null || data.exchange_rate === undefined
+      ? null : +data.exchange_rate,
+    fx_taxable_amount: data.fx_taxable_amount === null || data.fx_taxable_amount === undefined
+      ? null : +data.fx_taxable_amount,
+    fx_gst_amount: data.fx_gst_amount === null || data.fx_gst_amount === undefined
+      ? null : +data.fx_gst_amount,
+    fx_total_amount: data.fx_total_amount === null || data.fx_total_amount === undefined
+      ? null : +data.fx_total_amount,
     // Which numbering book the invoice came out of. Not printed on the
     // document — it is here because Duplicate builds its draft from this
     // record, and a copy of a website order has to stay a website order.

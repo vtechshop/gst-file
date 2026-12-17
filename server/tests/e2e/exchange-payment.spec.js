@@ -336,7 +336,18 @@ test.describe('Invoice 386 - correcting the cash payment', () => {
 // ═══════════════════════════════════════════════════════════════════════
 
 const PLAIN = 'E2E-NOTRADE';
+const FXINV = 'E2E-FX';
+const EXPOLD = 'E2E-EXP-OLD';
+const LUT = 'AD330324000123K';
 let plainId = null;
+let fxId = null;
+let expOldId = null;
+
+// 63,559.32 + 11,440.68 = 75,000.00 rupees, billed in USD at 84.50.
+const FX_RATE = 84.50;
+const FX_TAXABLE = 752.18;
+const FX_GST = 135.39;
+const FX_TOTAL = 887.57;
 
 test.describe('The printed bill - exchange rows in View and Print', () => {
   test.beforeAll(async ({ db, seeded }) => {
@@ -367,6 +378,25 @@ test.describe('The printed bill - exchange rows in View and Print', () => {
 
     // An ordinary invoice, no machine taken in.
     plainId = await mkInvoice(PLAIN, '', '');
+
+    // An export invoice billed in USD, WITH a machine taken in. Seeded in
+    // the database rather than patched onto the record, which is only
+    // possible now that fetchInvoiceRecord carries the currency columns.
+    fxId = await mkInvoice(FXINV,
+      ', currency_code, exchange_rate, fx_taxable_amount, fx_gst_amount, fx_total_amount'
+      + ', export_type, lut_number',
+      `, 'USD', ${FX_RATE}, ${FX_TAXABLE}, ${FX_GST}, ${FX_TOTAL}, 'WOPAY', '${LUT}'`);
+
+    // An export invoice from BEFORE the foreign-currency feature: it carries
+    // an export_type but no currency at all. Reprinting one must show its
+    // endorsement and stay in rupees - the reprint case.
+    expOldId = await mkInvoice(EXPOLD, ', export_type', ", 'WPAY'");
+    await db.query(
+      `INSERT INTO invoice_return_adjustments
+         (user_id, created_by, invoice_id, invoice_type, machine_name, brand_model,
+          quantity, condition, return_value, tax_treatment, applied_adjustment)
+       VALUES ($1, $1, $2, 'b2c', $3, 'VTECH', 1, 'DEFECTIVE', $4, 'record_only', 0)`,
+      [seeded.userId, fxId, MACHINE, MACHINE_VALUE]);
   });
 
   // Opens the read-only preview for one invoice and returns the iframe.
@@ -466,34 +496,83 @@ test.describe('The printed bill - exchange rows in View and Print', () => {
     });
   });
 
+  test('XC1 an invoice billed in USD renders in USD, not rupees', async ({ page, seeded }, testInfo) => {
+    // The wiring test that did not exist. invoiceBillingFx() was always
+    // proved against a hand-built object, so nothing noticed that
+    // fetchInvoiceRecord() dropped currency_code and every export invoice
+    // printed in rupees. This goes through the real record.
+    const frame = await preview(page, seeded, FXINV);
+    const tot = frame.locator('table.tot');
+    await expect(tot).toContainText('$' + FX_TOTAL.toFixed(2));
+    await expect(tot).toContainText('$' + FX_TAXABLE.toFixed(2));
+    // The rupee figures must NOT be what the totals column shows.
+    await expect(tot).not.toContainText('Rs.75,000.00');
+    await expect(tot).not.toContainText('Rs.63,559.32');
+    await testInfo.attach('XC1-foreign-currency-preview', {
+      body: await page.screenshot(), contentType: 'image/png'
+    });
+  });
+
+  test('XC3 an export invoice carries its endorsement and LUT number', async ({ page, seeded }, testInfo) => {
+    // The one line on an export invoice the law asks for. It never reached
+    // a rendered document before, because export_type was dropped from the
+    // record alongside the currency columns.
+    const frame = await preview(page, seeded, FXINV);
+    const notes = frame.locator('.notes');
+    await expect(notes).toContainText(
+      'SUPPLY MEANT FOR EXPORT UNDER BOND OR LETTER OF UNDERTAKING WITHOUT PAYMENT OF INTEGRATED TAX');
+    await expect(notes).toContainText('LUT: ' + LUT);
+    // WOPAY is "without payment", so the other sentence must not appear.
+    await expect(notes).not.toContainText('ON PAYMENT OF INTEGRATED TAX');
+    await testInfo.attach('XC3-export-endorsement', {
+      body: await page.screenshot(), contentType: 'image/png'
+    });
+  });
+
+  test('XC4 an older export invoice reprints with its endorsement, in rupees', async ({ page, seeded }) => {
+    // export_type but no currency_code: the endorsement prints and the
+    // conversion stays off, which is what a reprint of a pre-currency
+    // export invoice has to look like.
+    const frame = await preview(page, seeded, EXPOLD);
+    await expect(frame.locator('.notes')).toContainText(
+      'SUPPLY MEANT FOR EXPORT ON PAYMENT OF INTEGRATED TAX');
+    await expect(frame.locator('.notes')).not.toContainText('LUT:');
+    await expect(frame.locator('.notes')).not.toContainText('Billed in');
+    const tot = frame.locator('table.tot');
+    await expect(tot).toContainText('Rs.75,000.00');
+    await expect(tot).not.toContainText('$');
+  });
+
+  test('XC5 a domestic invoice carries no endorsement at all', async ({ page, seeded }) => {
+    const frame = await preview(page, seeded, PLAIN);
+    const notes = frame.locator('.notes');
+    await expect(notes).not.toContainText('SUPPLY MEANT FOR EXPORT');
+    await expect(notes).not.toContainText('LUT');
+    await expect(notes).not.toContainText('Billed in');
+    // ...and the ordinary GST notes are still there.
+    await expect(notes).toContainText('GST has been charged separately');
+  });
+
+  test('XC2 a rupee invoice is untouched by the currency passthrough', async ({ page, seeded }) => {
+    // An invoice with no currency_code must render exactly as before:
+    // invoiceBillingFx() returns null on its first line.
+    const frame = await preview(page, seeded, PLAIN);
+    const tot = frame.locator('table.tot');
+    await expect(tot).toContainText('Rs.75,000.00');
+    await expect(tot).not.toContainText('$');
+  });
+
   test('XV8 a foreign-currency bill shows no rupee exchange rows', async ({ page, seeded }) => {
     // The rows are suppressed under a foreign currency because the totals
     // beside them are converted, and a rupee trade-in figure in that column
     // would mix two currencies. The A4 renderer suppresses it the same way.
-    //
-    // The currency is set ON THE RECORD here rather than in the database,
-    // and deliberately: fetchInvoiceRecord() does not carry currency_code,
-    // exchange_rate or any fx_* column, so invoiceBillingFx() returns null
-    // for every invoice loaded through it and the whole foreign-currency
-    // rendering is unreachable from the UI today. That is a PRE-EXISTING
-    // defect, unrelated to the trade-in work and out of its scope - but it
-    // would make a guard test seeded through the database pass for the
-    // wrong reason, proving only that fx never engages. This exercises the
-    // guard itself. Seed it in the database instead once the record carries
-    // the columns.
-    await page.goto(seeded.baseURL + '/invoice-list.html', { waitUntil: 'domcontentloaded' });
-    const html = await page.evaluate(async (id) => {
-      const inv = await fetchInvoiceRecord('b2c', id);
-      inv.currency_code = 'USD';
-      inv.exchange_rate = 84.5;
-      return await buildInvoiceHTML(inv, { autoPrint: false });
-    }, invoiceId);
-
-    expect(html).not.toContain('Less: Old Machine Received');
-    expect(html).not.toContain('Net Payable After Exchange');
-    // ...and it is still a bill, rendered in the foreign currency.
-    expect(html).toContain('Grand Total');
-    expect(html).toContain('$');
+    const frame = await preview(page, seeded, FXINV);
+    // FIRST prove the conversion actually engaged. Without this the test
+    // would pass on an invoice that simply never went foreign - which is
+    // exactly how the dropped-column bug stayed hidden.
+    await expect(frame.locator('table.tot')).toContainText('$' + FX_TOTAL.toFixed(2));
+    await expect(frame.locator('tr.exch')).toHaveCount(0);
+    await expect(frame.locator('tr.netpay')).toHaveCount(0);
   });
 
   test('XV9 the printed figure agrees with the database', async ({ page, seeded, db }) => {
