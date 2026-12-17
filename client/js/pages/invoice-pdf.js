@@ -1515,6 +1515,43 @@ async function buildInvoiceHTML(inv, opts) {
     ? `<tr><td>Round Off</td><td class="r">${(inv.round_off >= 0 ? '+' : '') + formatNum(inv.round_off)}</td></tr>`
     : '';
 
+  // ── What the customer hands over, after the machine they traded in ──
+  //
+  // This document and the A4 renderer must say the same thing, so both read
+  // the figure from returnAdjustmentTotal() rather than each summing the
+  // rows itself. The View preview and Print both come through here; the
+  // downloaded PDF comes through buildInvoicePDFDoc(). Until this block
+  // existed, three of the five ways a bill leaves this application - View,
+  // Print and WhatsApp - did not mention the trade-in at all.
+  //
+  // DERIVED AND NEVER WRITTEN BACK. inv.total_amount is untouched: it is the
+  // value of the supply and the base the GST was charged on, and the rows
+  // below are printed UNDER it, never instead of it. Reducing it would make
+  // this a wrong tax invoice.
+  //
+  // Suppressed on a foreign-currency invoice for the same reason the A4
+  // renderer suppresses it: the totals there are converted, and a rupee
+  // trade-in figure beside them would mix two currencies in one column.
+  const exchangeTotalHtml = returnAdjustmentTotal(inv);
+  const showExchangeHtml = exchangeTotalHtml > 0 && !fxHtml;
+  const exchangePayableHtml = Math.max(0, (+inv.total_amount || 0) - exchangeTotalHtml);
+  const exchangeRowsHtml = showExchangeHtml
+    ? `<tr class="exch"><td>Less: Old Machine Received</td><td>-${MONEY}${formatNum(exchangeTotalHtml)}</td></tr>`
+      + `<tr class="netpay"><td>Net Payable After Exchange</td><td>${MONEY}${formatNum(exchangePayableHtml)}</td></tr>`
+    : '';
+
+  // The descriptive block, from the same helper the A4 renderer uses, so the
+  // two documents can never describe the machine differently. It carries the
+  // Rule 27 sentence - that GST was charged on the full value and this amount
+  // has NOT been deducted from the taxable value - which is the part a
+  // customer reading a return value next to an invoice total needs to see.
+  // Rendered with white-space: pre-wrap because the helper indents with
+  // spaces, and HTML would otherwise collapse them into one.
+  const exchangeNoteLines = returnAdjustmentLines(inv);
+  const exchangeNoteHtml = exchangeNoteLines.length
+    ? `<div class="exchnote">${exchangeNoteLines.map(l => escHtml(l)).join('\n')}</div>`
+    : '';
+
   // Composed by invoicePartyLines() so the PDF says the same thing — see
   // the note there. Escaped here because that helper returns plain text.
   const parties = invoicePartyLines(inv);
@@ -1592,6 +1629,13 @@ async function buildInvoiceHTML(inv, opts) {
   table.tot td:last-child { text-align: right; }
   table.tot tr.grand td { border-top: 2px solid ${accentHex}; font-weight: 800;
       font-size: 12.5px; color: ${accentHex}; padding-top: 6px; }
+  /* The trade-in, under the Grand Total and visibly not part of it. */
+  table.tot tr.exch td { color: #963028; padding-top: 5px; }
+  table.tot tr.netpay td { border-top: 1px solid ${accentHex}; font-weight: 800;
+      font-size: 11px; color: ${accentHex}; padding-top: 5px; }
+  /* pre-wrap: returnAdjustmentLines() indents with spaces. */
+  .exchnote { margin-top: 6px; font-size: 8px; color: #666; line-height: 1.45;
+      white-space: pre-wrap; }
 
   /* ── payment + signature ── */
   .paysign { display: flex; gap: 12px; margin-top: 10px; align-items: stretch;
@@ -1703,6 +1747,7 @@ async function buildInvoiceHTML(inv, opts) {
         Whether tax is payable under reverse charge: <b>${inv.reverse_charge ? 'Yes' : 'No'}</b>
         ${invoiceExportNoteLines(inv, fxHtml).map(l => '<br>' + escHtml(l)).join('')}
       </div>
+      ${exchangeNoteHtml}
     </div>
     <div class="right">
       <table class="tot">
@@ -1713,6 +1758,7 @@ async function buildInvoiceHTML(inv, opts) {
         ${transportRowsHtml}
         ${roundOffRowHtml}
         <tr class="grand"><td>Grand Total</td><td>${MONEY}${formatNum(inv.total_amount)}</td></tr>
+        ${exchangeRowsHtml}
       </table>
     </div>
   </div>

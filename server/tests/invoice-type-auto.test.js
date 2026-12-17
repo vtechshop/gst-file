@@ -356,7 +356,7 @@ test('A17 the page loads the changed script under a new cache key only', () => {
   // rule (item-unit-default.test.js U22-U32).
   assert.match(HTML, /client\/js\/pages\/invoice-entry\.js\?v=50/);
   assert.match(HTML, /client\/js\/pages\/invoice-items\.js\?v=54/);
-  assert.match(HTML, /client\/js\/pages\/invoice-pdf\.js\?v=54/);
+  assert.match(HTML, /client\/js\/pages\/invoice-pdf\.js\?v=55/);
 });
 
 test('A18 the server refuses B2C with a GST Number and B2B without one', () => {

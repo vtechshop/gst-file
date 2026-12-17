@@ -514,7 +514,7 @@ test('O15 no other PDF module was touched', () => {
   // still may not touch it, and a further change must approve its revision.
   const invPdf = require('crypto').createHash('sha256')
     .update(rd('client', 'js', 'pages', 'invoice-pdf.js').replace(/\r\n/g, '\n')).digest('hex');
-  assert.strictEqual(invPdf, 'fc3894fabc5a9db7d72c397d65c36d6ec27fd08f5fdc53694083e860bb05500d',
+  assert.strictEqual(invPdf, '1176d9b5af25a33198c0d59d3954b32a546a04097ed47aec3367d8490777ae4c',
     'invoice-pdf.js is not the approved revision (foreign-currency exports, plus the net payable after a machine taken in part exchange)');
 
   // The Proforma PDF gained Transport Charge / Transport GST rows under its

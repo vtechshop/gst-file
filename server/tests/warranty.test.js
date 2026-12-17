@@ -291,7 +291,7 @@ test('W27 every asset whose contents changed carries its own cache key', () => {
   // Each pinned to the version its CURRENT contents were published under.
   for (const [file, want] of [['client/js/utilities/utils.js', 36],
                               ['client/js/core/config.js', 33],
-                              ['client/js/pages/invoice-pdf.js', 54],
+                              ['client/js/pages/invoice-pdf.js', 55],
                               ['client/js/pages/invoice-list.js', 37],
                               ['client/js/pages/invoice-items.js', 54]]) {
     assert.ok(page.includes(file + '?v=' + want), file + ' must be referenced at v=' + want);

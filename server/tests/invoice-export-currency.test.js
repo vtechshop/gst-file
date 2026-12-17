@@ -554,7 +554,7 @@ test('EX15 the save route accepts the new columns, and the page is served fresh'
     assert.ok(GENERIC.includes(`'${c}'`), 'the item allowlist carries ' + c);
   }
   for (const key of ['client/js/pages/invoice-items.js?v=54', 'client/js/pages/invoice-entry.js?v=50',
-    'client/js/pages/invoice-pdf.js?v=54', 'client/css/style.css?v=41']) {
+    'client/js/pages/invoice-pdf.js?v=55', 'client/css/style.css?v=41']) {
     assert.ok(HTML.includes(key), 'invoice.html loads ' + key);
   }
   // The rupee grid is shared with Proforma Entry, which never calls

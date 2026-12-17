@@ -25,9 +25,12 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 
 const SERVER_ROOT = path.resolve(__dirname, '..');
 const rd = (...p) => fs.readFileSync(path.resolve(SERVER_ROOT, ...p), 'utf8');
+const REPO_ROOT = path.resolve(SERVER_ROOT, '..');
+const rdc = (...p) => fs.readFileSync(path.resolve(REPO_ROOT, ...p), 'utf8');
 
 const SVC = rd('src', 'services', 'exchange-payment.js');
 const ROUTE = rd('src', 'routes', 'invoices.js');
@@ -312,16 +315,150 @@ test('XP18 the cache keys moved with both changed scripts', () => {
 const PDF_JS = fs.readFileSync(
   path.resolve(SERVER_ROOT, '..', 'client', 'js', 'pages', 'invoice-pdf.js'), 'utf8');
 
-test('XP19 the invoice prints what the customer still has to pay', () => {
-  // The bill carried the machine in a note and then showed Grand Total
-  // 75,000 with nothing else, so the figure the customer actually hands
-  // over appeared nowhere on it.
-  assert.match(PDF_JS, /Less: Old Machine Received/,
-    'the bill must show the machine coming off');
-  assert.match(PDF_JS, /Net Payable After Exchange/,
-    'and what is left to pay');
+// ── Rendering the HTML document, not grepping its source ────────────────
+//
+// XP19 used to assert that "Net Payable After Exchange" appeared SOMEWHERE
+// in invoice-pdf.js. It did - in the jsPDF branch - and the check passed for
+// months while buildInvoiceHTML(), which is what View and Print actually
+// use, rendered no such row. A source grep cannot tell which of two
+// renderers a string belongs to, so these call the renderer and read what
+// it produced.
+//
+// No jsPDF is needed: buildInvoiceHTML returns a string of HTML. So these
+// run everywhere the gate runs, like the rest of this file.
+const PROFILE = {
+  business_name: 'VTECH ENGINEERING WORKS', address: '14 Avinashi Road, Coimbatore',
+  state: 'Tamil Nadu', gstin: '33AAGCV4521K1ZB', email: 'sales@vtech.test',
+  phone: '9840000000', header_color: '#004D40'
+};
+
+function renderInvoiceHTML(inv) {
+  const noop = () => {};
+  const mkEl = () => ({ value: '', textContent: '', innerHTML: '', style: {}, dataset: {},
+    classList: { add: noop, remove: noop, toggle: noop, contains: () => false },
+    appendChild: noop, removeChild: noop, remove: noop, addEventListener: noop,
+    getContext: () => null, toDataURL: () => '' });
+  const sb = {
+    console: { log: noop, warn: noop, error: noop },
+    setTimeout, clearTimeout, setInterval, clearInterval,
+    URL, Math, Date, JSON, Promise, Error, RegExp, Map, Set, Intl,
+    Number, String, Array, Object, parseInt, parseFloat, isFinite, isNaN,
+    Buffer, TextEncoder, TextDecoder,
+    navigator: { userAgent: 'node' },
+    location: { href: '', search: '', hostname: 'x', origin: 'http://x' },
+    localStorage: { getItem: () => null, setItem: noop, removeItem: noop },
+    document: { getElementById: () => null, querySelector: () => null,
+      querySelectorAll: () => [], addEventListener: noop, createElement: () => mkEl() },
+    alert: noop, fetch: () => Promise.reject(new Error('no net'))
+  };
+  sb.window = sb; sb.self = sb; sb.globalThis = sb;
+  vm.createContext(sb);
+  vm.runInContext(rdc('client', 'js', 'utilities', 'utils.js'), sb, { filename: 'utils.js' });
+  vm.runInContext(rdc('client', 'js', 'pages', 'invoice-pdf.js'), sb, { filename: 'invoice-pdf.js' });
+  vm.runInContext(`
+    showToast = function () {};
+    handleApiError = function () {};
+    getCachedProfile = function () { return ${JSON.stringify(PROFILE)}; };
+    generateQRDataUrl = async function () { return null; };
+    imageUrlToDataUrl = async function () { return null; };
+    // Lives in client/js/core/config.js, which the pages load before this
+    // one. Stubbed rather than loaded: config.js picks an API base from the
+    // hostname, which has nothing to do with what the document prints.
+    invoiceVerifyUrl = function (type, id) { return 'https://example.test/v/' + type + '/' + id; };
+  `, sb);
+  return sb.buildInvoiceHTML(inv, { autoPrint: false });
+}
+
+// Production invoice 386's shape: 75,000 inclusive at 18% intra-state, with
+// an 55,000 machine taken in part exchange under record_only.
+const INV_386 = {
+  type: 'b2c', id: '11111111-1111-1111-1111-111111111111',
+  invoice_number: '386', invoice_date: '2026-12-15',
+  customer_name: 'Padmavathi patil', gstin: '', state: 'Tamil Nadu',
+  address: '12 Mill Road', phone: '9876500123', email: '',
+  supply_type: 'intrastate',
+  taxable_amount: 63559.32, gst_amount: 11440.68,
+  cgst: 5720.34, sgst: 5720.34, igst: 0,
+  total_amount: 75000, round_off: 0, reverse_charge: false,
+  items: [{
+    product_name: '10 inch Chapathi Press', hsn_code: '84388090', unit: 'NOS',
+    quantity: 1, rate: 63559.32, discount_percentage: 0, gst_percentage: 18,
+    taxable_value: 63559.32, gst_amount: 11440.68,
+    cgst: 5720.34, sgst: 5720.34, igst: 0, total_amount: 75000
+  }],
+  return_adjustments: [{
+    machine_name: '8 inch Chapathi Press', brand_model: 'VTECH',
+    quantity: 1, condition: 'DEFECTIVE', return_value: 55000,
+    tax_treatment: 'record_only', applied_adjustment: 0
+  }]
+};
+
+const noTradeIn = () => Object.assign({}, INV_386, { return_adjustments: [] });
+
+test('XP19 the rendered bill shows the machine and what is left to pay', async () => {
+  const html = await renderInvoiceHTML(INV_386);
+  assert.match(html, /Less: Old Machine Received/,
+    'the rendered document must show the machine coming off');
+  assert.match(html, /-Rs\.55,000\.00/, 'at its full value');
+  assert.match(html, /Net Payable After Exchange/, 'and what is left to pay');
+  assert.match(html, /Rs\.20,000\.00/, 'which is 75,000 less the 55,000 machine');
+});
+
+test('XP19b the rendered bill carries the Rule 27 disclosure', async () => {
+  const html = await renderInvoiceHTML(INV_386);
+  // A customer reading a return value beside an invoice total will assume
+  // it came off the tax unless the document says otherwise.
+  assert.match(html, /Defective Machine \/ Old Machine Received:/);
+  assert.match(html, /8 inch Chapathi Press/, 'the machine is named');
+  assert.match(html, /NOT been\s+deducted from the taxable value/,
+    'the document must say the tax was not reduced');
+});
+
+test('XP19c the rendered Grand Total and tax are untouched by the exchange', async () => {
+  const html = await renderInvoiceHTML(INV_386);
+  // The Grand Total is the value of the supply and the base the GST was
+  // charged on. The exchange rows sit UNDER it, never instead of it.
+  assert.match(html, /class="grand"><td>Grand Total<\/td><td>Rs\.75,000\.00<\/td>/,
+    'Grand Total must still print the full value');
+  assert.match(html, /Sub Total \(Taxable Value\)<\/td><td>Rs\.63,559\.32</,
+    'the taxable value must not move');
+  assert.match(html, /<td>CGST<\/td><td>Rs\.5,720\.34</, 'CGST must not move');
+  assert.match(html, /<td>SGST<\/td><td>Rs\.5,720\.34</, 'SGST must not move');
+  // The Grand Total must come BEFORE the deduction in the document, or the
+  // column would read as an arithmetic that did not happen.
+  assert.ok(html.indexOf('Grand Total') < html.indexOf('Less: Old Machine Received'),
+    'the deduction is printed under the Grand Total');
+});
+
+test('XP19d an invoice with no trade-in renders neither row', async () => {
+  const html = await renderInvoiceHTML(noTradeIn());
+  assert.doesNotMatch(html, /Less: Old Machine Received/);
+  assert.doesNotMatch(html, /Net Payable After Exchange/);
+  assert.doesNotMatch(html, /Old Machine Received:/);
+  // ...and it still prints normally.
+  assert.match(html, /Grand Total/);
+});
+
+test('XP19e View and Print render the same document', () => {
+  // Both go through buildInvoiceHTML; only autoPrint differs. If either ever
+  // grows its own renderer, the two can disagree about the money again -
+  // which is exactly the bug these tests were added for.
+  assert.match(PDF_JS, /async function viewInvoiceHTML[\s\S]{0,300}?buildInvoiceHTML\(inv, \{ autoPrint: false \}\)/,
+    'View must render through buildInvoiceHTML');
+  assert.match(PDF_JS, /async function printInvoice[\s\S]{0,300}?buildInvoiceHTML\(inv, \{ autoPrint: true \}\)/,
+    'Print must render through the same builder');
+});
+
+test('XP19f both renderers read the trade-in from one helper', () => {
+  // One definition of the figure, so the A4 PDF and the HTML document
+  // cannot drift apart.
   assert.match(PDF_JS, /function returnAdjustmentTotal/,
     'totalled from the same rows the exchange block prints');
+  const uses = PDF_JS.match(/returnAdjustmentTotal\(inv\)/g) || [];
+  assert.ok(uses.length >= 2,
+    'both the A4 renderer and the HTML renderer must call it, not re-sum the rows');
+  assert.match(PDF_JS, /const exchangePayableHtml = Math\.max\(0, \(\+inv\.total_amount \|\| 0\) - exchangeTotalHtml\)/,
+    'the HTML payable figure is derived, and never written back');
 });
 
 test('XP20 the printed Grand Total and taxable value are untouched', () => {
